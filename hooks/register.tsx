@@ -2,8 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, ResolveInput, TurnCompleteInput, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type { Turn } from '../types'
-import { describeEndTime, describeVerb, readSettings, type Settings, summaryGroups } from './summary'
-import { answeredTurnId, agentOwnerId, findCall, isFoldedText, isFoldedTool, runCalls, subagentRowTurnId } from './turn-queries'
+import { describeEndTime, describeLead, readSettings, type Settings, summaryGroups } from './summary'
+import { answeredTurnId, agentOwnerId, findCall, isFoldedText, isFoldedTool, PERSON_ORIGINS, runCalls, steeringRowTurnId, subagentRowTurnId } from './turn-queries'
 import { addOnce, addReplyBlocks, addStreamedCall, EMPTY_TURN, type StreamPlace, endedCallChange, replyBlocks, withCallState, withoutStreamedCalls } from './turn-record'
 import { DEFAULT_COLUMNS, drawAnswerLine, drawFailedCall, drawRun, drawTurnCopy, hasTurnWork } from './turn-view'
 
@@ -166,13 +166,23 @@ const endRunningRow = ($: EngineInterface) => addToRunningTurn($, turn => ({ ...
 // its queued_command attachment row: on a Team or Enterprise login Claude Code's
 // sec-default sends attachment rows past user plugins and tells the person about
 // every hook it passed. A typed message counts from Enter, so calls the model
-// already asked for in the reply under way also open the new row.
+// already asked for in the reply under way also open the new row. A message the
+// person wrote is kept with the turn, where it came, so it folds away with the turn
+// and its open copy draws it there.
 const endRowForMidTurnMessage: Hook<'prompt.submit'> = async ($, e, next) => {
   const result = await next(e)
 
-  if (e.turnId !== undefined && !('drop' in result)) {
-    await endRunningRow($)
+  if (e.turnId === undefined || 'drop' in result) {
+    return result
   }
+
+  const isPersons = PERSON_ORIGINS.includes(e.origin.kind) && e.command === undefined
+  const text = result.text.trim()
+  await addToRunningTurn($, turn => ({
+    ...turn,
+    isAfterText: true,
+    ...(isPersons && { steeringMessages: [...(turn.steeringMessages ?? []), { text, callsBefore: turn.calls.length, textsBefore: turn.texts.length }] }),
+  }))
 
   return result
 }
@@ -297,11 +307,11 @@ const releaseWholeTextBlocks: Hook<'turn.step'> = async function* ($, e, next) {
 
 const USER_MESSAGE_ROW = { component: 'UserMessage', surface: TERMINAL } as const
 
-// Records whether the ctrl+o transcript shows. A subagent's finished notice and its
-// message to the main loop belong to the turn that ran it: they fold with the turn
-// and stay hidden while its summary is open, since the copy under the line shows
-// the message there.
-const hideSubagentRows: MatchedHook<'ui.render', typeof USER_MESSAGE_ROW> = async ($, e, next) => {
+// Records whether the ctrl+o transcript shows. A subagent's finished notice, its
+// message to the main loop, and a message the person sent while a turn ran belong
+// to that turn: they fold with the turn and stay hidden while its summary is open,
+// since the copy under the line shows the message there.
+const hideFoldedUserRows: MatchedHook<'ui.render', typeof USER_MESSAGE_ROW> = async ($, e, next) => {
   if (e.props.origin.kind === 'composer' && e.props.isExpanded !== isDetailedView) {
     isDetailedView = e.props.isExpanded
     debug($, `detailed view ${isDetailedView ? 'open' : 'closed'}`)
@@ -312,7 +322,8 @@ const hideSubagentRows: MatchedHook<'ui.render', typeof USER_MESSAGE_ROW> = asyn
     return next(e)
   }
 
-  const turnId = subagentRowTurnId(await read($, turns), e.props)
+  const all = await read($, turns)
+  const turnId = subagentRowTurnId(all, e.props) ?? steeringRowTurnId(all, e.props)
 
   if (turnId === undefined) {
     return next(e)
@@ -461,7 +472,7 @@ const drawAnswer = async ($: EngineInterface, e: RowEvent<typeof ASSISTANT_MESSA
   const isOpen = (await read($, openTurnIds)).includes(turnId)
   const columns = columnsOf(e)
   const summary = drawAnswerLine(ui, {
-    lead: describeVerb(turn),
+    lead: describeLead(turn),
     endTime: turn.endedAt === undefined ? undefined : describeEndTime(turn.endedAt, await $.clock.now()),
     rows: summaryGroups(turn, settings),
     hasWork: isFoldingOn && hasTurnWork(turn),
@@ -525,7 +536,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', recordTurnComplete)
   on('turn.step', releaseWholeTextBlocks)
-  on('ui.render', USER_MESSAGE_ROW, hideSubagentRows)
+  on('ui.render', USER_MESSAGE_ROW, hideFoldedUserRows)
   on('ui.render', TOOL_USE_ROW, ($, e, next) => drawToolUse($, e, next, settings))
   on('ui.render', TOOL_RESULT_ROW, ($, e, next) => hideToolResult($, e, next, settings))
   on('ui.render', TOOL_PROGRESS_ROW, ($, e, next) => hideToolProgress($, e, next, settings))

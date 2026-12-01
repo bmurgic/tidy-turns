@@ -15,6 +15,16 @@ export type LiveCall = {
   isStreamed?: boolean
 }
 
+/** A message the person sent while the turn ran, and where in the turn it came. */
+export type SteeringMessage = {
+  /** The message as it entered, trimmed, so its row can be found by its text. */
+  text: string
+  /** How many of the turn's calls the model had asked for when it was sent. */
+  callsBefore: number
+  /** How many of the turn's text blocks were stored when it was sent. */
+  textsBefore: number
+}
+
 export type Turn = {
   /** Tool calls the turn's main loop made, by `tool_use_id`. */
   toolIds: string[]
@@ -40,6 +50,8 @@ export type Turn = {
   isAfterText: boolean
   /** Text blocks of the turn's replies, trimmed, in the order stored. */
   texts: string[]
+  /** Messages the person sent while the turn ran, in order; they fold with the turn. Absent on a turn stored by an older version. */
+  steeringMessages?: SteeringMessage[]
   /** Set by `turn.complete`; absent while the turn runs. */
   durationMs?: number
   /** The past-tense verb its Worked for line uses, picked by `turn.complete`. */

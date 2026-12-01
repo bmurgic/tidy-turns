@@ -210,7 +210,15 @@ const problemItems = (turn: Turn, settings: Settings) => [
 
 const joinItems = (items: string[]) => items.filter(item => item !== '').join(' · ')
 
-export const describeVerb = (turn: Turn) => `${turn.verb ?? 'Worked'} for ${formatDuration(turn.durationMs ?? 0)}`
+const describeVerb = (turn: Turn) => `${turn.verb ?? 'Worked'} for ${formatDuration(turn.durationMs ?? 0)}`
+
+// The line's lead: how long the turn worked, then how many messages the person
+// sent while it ran, which fold away under the line.
+export const describeLead = (turn: Turn) => {
+  const count = turn.steeringMessages?.length ?? 0
+
+  return joinItems([describeVerb(turn), count === 0 ? '' : `${count} steering ${count === 1 ? 'message' : 'messages'}`])
+}
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
