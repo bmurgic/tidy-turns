@@ -157,6 +157,26 @@ const trackToolCall: Hook<'tool.call'> = async ($, e, next) => {
 
 const RESPONSE_DOOR = { door: 'response' } as const
 
+const PROMPT_DOOR = { door: 'prompt' } as const
+
+const endRunningRow = ($: EngineInterface) => addToRunningTurn($, turn => ({ ...turn, isAfterText: true }))
+
+// A message sent while a turn runs (typed, or a task's notice) carries that turn's
+// id, and ends the run before it as a prompt row does. It is read here, not from
+// its queued_command attachment row: on a Team or Enterprise login Claude Code's
+// sec-default sends attachment rows past user plugins and tells the person about
+// every hook it passed. A typed message counts from Enter, so calls the model
+// already asked for in the reply under way also open the new row.
+const endRowForMidTurnMessage: Hook<'prompt.submit'> = async ($, e, next) => {
+  const result = await next(e)
+
+  if (e.turnId !== undefined && !('drop' in result)) {
+    await endRunningRow($)
+  }
+
+  return result
+}
+
 const recordReply: MatchedHook<'session.append', typeof RESPONSE_DOOR> = async ($, e, next) => {
   if (e.agentId === undefined && Array.isArray(e.message.content)) {
     const blocks = replyBlocks(e.message.content)
@@ -492,18 +512,16 @@ export const register: Register = (on, options) => {
   on('tool.call', trackToolCall)
   on('session.append', RESPONSE_DOOR, recordReply)
 
-  // A message sent while the turn runs arrives as a queued_command attachment. It
-  // ends the run before it, so the next call opens a new row below the message
-  // instead of joining the one above.
-  for (const door of ['prompt', 'attachment'] as const) {
-    on('session.append', { door }, async ($, e, next) => {
-      if (e.agentId === undefined && (door === 'prompt' || e.message.name === 'queued_command')) {
-        await addToRunningTurn($, turn => ({ ...turn, isAfterText: true }))
-      }
+  // A prompt row ends the run before it, so the next call opens a new row below
+  // the prompt instead of joining the one above.
+  on('session.append', PROMPT_DOOR, async ($, e, next) => {
+    if (e.agentId === undefined) {
+      await endRunningRow($)
+    }
 
-      return next(e)
-    })
-  }
+    return next(e)
+  })
+  on('prompt.submit', endRowForMidTurnMessage)
 
   on('turn.complete', recordTurnComplete)
   on('turn.step', releaseWholeTextBlocks)

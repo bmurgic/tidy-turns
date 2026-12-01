@@ -55,6 +55,7 @@ The plugin is one hooks module, `hooks/register.tsx`. It records each turn with 
 | `turn.start`, `turn.complete` | Starts a turn's record, then saves its duration, verb, and how it ended. |
 | `tool.call` | Counts the turn's tool calls by tool name, and notes which failed and which files an edit changed. It passes every call on unchanged and never makes a call of its own. |
 | `session.append` for responses | Records the text of each reply, so the plugin can tell working notes from the final answer. |
+| `session.append` for prompts, `prompt.submit` | Starts a new row of calls after a prompt, or after a message sent while the turn runs. The plugin reads that message at `prompt.submit`, not from its attachment row: on a Team or Enterprise login Claude Code passes user plugins by on attachment rows, and says so each time. |
 | `turn.step` | Holds each reply's text until the block is whole, then passes it on. Adds each model request's output token count, and records the model name. |
 | `ui.render` | Draws the folded turn, the `✻ Verb for 7s` line, the summary, and the open turn's copy of its work in the terminal. Draws a running turn's tool calls as one line each, and opens a live group of reads and searches into one line per call. |
 
