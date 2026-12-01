@@ -55,6 +55,17 @@ export const startSubagent = ($: Engine, turnId: string, agentId: string) => {
 export const submitMidTurn = ($: Engine, turnId: string, text: string) =>
   $.prompt.submit({ text, wait: false, turnId, origin: { kind: 'composer' } })
 
+// The queued_command attachment row Claude Code delivers for a message typed mid-turn.
+export const deliverMidTurnMessage = ($: Engine, uuid: string, text: string) =>
+  $.session
+    .append({
+      message: { type: 'attachment', name: 'queued_command', role: 'user', content: [{ type: 'text', text }] } as unknown as AppendedMessage,
+      door: 'attachment',
+      origin: { kind: 'engine' },
+      uuid,
+    })
+    .catch(storeMissing)
+
 export const completeSubagent = ($: Engine, turnId: string, agentId: string, answer: string) => {
   const end = { answer, durationMs: 900, isAborted: false, turnId, reason: 'answer', agentId } as const
 

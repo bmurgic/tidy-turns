@@ -1,8 +1,8 @@
 import type { On } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine, Mounted } from 'claude-code/testing'
+import type { Engine, Mounted, Plugin } from 'claude-code/testing'
 
-import { appendModelReply, appendText, completeSubagent, finishTurn, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn, toolRow } from './test-kit'
+import { appendModelReply, appendText, completeSubagent, deliverMidTurnMessage, finishTurn, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn, toolRow } from './test-kit'
 
 // Every summary item off, so the line has no summary rows.
 const NO_ITEMS = {
@@ -291,15 +291,28 @@ describe('a message the person sent while the turn ran', () => {
   const call = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: id } })
 
 
-  // A running turn with a note and a call, then the person's messages.
+  // Claude Code's sec-default, seated above user plugins on a Team or Enterprise
+  // login, sends attachment rows past them; a hook skipped so is reported to the
+  // person. The fold must not rest on hearing the queued_command attachment.
+  const ATTACHMENT_GUARD: Plugin = {
+    name: 'attachment-guard',
+    tier: 'prepend',
+    register(on) {
+      on('session.append', { door: 'attachment' }, ($, e, next) => next.to(e, 'core'))
+    },
+  }
+
+  // A running turn with a note and a call, then the person's messages, each raised
+  // as the engine raises it: at Enter, then as the attachment row it delivers.
   const startSteeredTurn = async ($: Engine, on: On, messages: string[]) => {
     stubEngine(on)
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     await $.turn.start({ text: 'look around', turnId: 's' })
     await appendModelReply($, 's-1', [{ type: 'text', text: 'First note.' }, call('a')])
     await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'a' })
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
       await submitMidTurn($, 's', message)
+      await deliverMidTurnMessage($, `s-message-${index}`, message)
     }
   }
 
@@ -316,7 +329,7 @@ describe('a message the person sent while the turn ran', () => {
   const mountUserRow = ($: Engine, text: string) =>
     $.ui.mount({ plugin: 'tidy-turns', surface: 'terminal', component: 'UserMessage', props: { text, origin: { kind: 'composer' as const }, isExpanded: false } })
 
-  test('stays while its turn runs, folds away with the turn, and leaves the prompt that started it', async ($, on) => {
+  test('stays while its turn runs, folds away with the turn though attachments pass it by, and leaves the prompt that started it', { plugins: [ATTACHMENT_GUARD] }, async ($, on) => {
     await startSteeredTurn($, on, ['also check the tests'])
     const message = await mountUserRow($, 'also check the tests')
 
