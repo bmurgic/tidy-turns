@@ -293,7 +293,8 @@ describe('a message the person sent while the turn ran', () => {
 
   // Claude Code's sec-default, seated above user plugins on a Team or Enterprise
   // login, sends attachment rows past them; a hook skipped so is reported to the
-  // person. The fold must not rest on hearing the queued_command attachment.
+  // person. The fold must not rest on hearing the queued_command attachment. This
+  // guard cannot see a skipped hook; register.test.tsx checks the plugin has none.
   const ATTACHMENT_GUARD: Plugin = {
     name: 'attachment-guard',
     tier: 'prepend',

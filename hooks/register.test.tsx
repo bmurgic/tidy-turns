@@ -2,6 +2,8 @@ import type { On, TurnStepChunk } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
+import { register } from './register'
+
 import {
   ALL_ITEMS,
   SURFACES,
@@ -492,4 +494,20 @@ describe('tidy-turns', () => {
       expect(isHidden(await (await mountTool($, 'adv')).drawn())).toBe(true)
     })
   })
+})
+
+// Claude Code's sec-default sends attachment rows past user plugins on a Team or
+// Enterprise login, and tells the person about each hook it skipped. No kit test can
+// see that skip, so this checks which rows the plugin asks to hear.
+test('listens to reply rows only, never to attachment rows', () => {
+  const appendMatchers: unknown[] = []
+  const recordOn = ((event: string, matcher: unknown) => {
+    if (event === 'session.append') {
+      appendMatchers.push(matcher)
+    }
+  }) as unknown as Parameters<typeof register>[0]
+
+  register(recordOn, {} as Parameters<typeof register>[1])
+
+  expect(appendMatchers).toEqual([{ door: 'response' }])
 })
