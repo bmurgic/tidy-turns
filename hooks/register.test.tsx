@@ -1,6 +1,6 @@
 import type { On, TurnStepChunk } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, Plugin } from 'claude-code/testing'
 
 import {
   ALL_ITEMS,
@@ -28,6 +28,7 @@ import {
   startSubagent,
   storeMissing,
   stubEngine,
+  submitMidTurn,
   stubSteps,
   subagentMessage,
   subagentNotice,
@@ -569,8 +570,22 @@ describe('tidy-turns', () => {
       })
     })
 
-    test('starts a new row after a message sent while the turn runs', async ($, on) => {
+    // Claude Code's sec-default, seated above user plugins on a Team or Enterprise
+    // login, sends attachment rows past them; a hook skipped so is reported to the
+    // person. The split must not rest on hearing the queued_command attachment.
+    const ATTACHMENT_GUARD: Plugin = {
+      name: 'attachment-guard',
+      tier: 'prepend',
+      register(on) {
+        on('session.append', { door: 'attachment' }, ($, e, next) => next.to(e, 'core'))
+      },
+    }
+
+    test('starts a new row after a message sent while the turn runs, though attachments pass it by', { plugins: [ATTACHMENT_GUARD] }, async ($, on) => {
+      on('prompt.submit', (_$, e) => ({ text: e.text }))
       await startTurn($, on, [{ callId: 'a' }])
+      // As the engine raises a message typed mid-turn: at Enter, then as the row it delivers.
+      await submitMidTurn($, 'live', 'also check the tests')
       await $.session
         .append({
           message: { type: 'attachment', name: 'queued_command', role: 'user', content: [{ type: 'text', text: 'also check the tests' }] } as unknown as AppendedMessage,

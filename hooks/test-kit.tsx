@@ -51,7 +51,11 @@ export const startSubagent = ($: Engine, turnId: string, agentId: string) => {
   return $.turn.start(start as Omit<typeof start, 'agentId'>)
 }
 
-export const completeSubagent = ($: Engine, turnId: string, agentId: string, answer: string) => {
+// A message the person typed while turn `turnId` runs, as the engine raises it at Enter.
+export const submitMidTurn = ($: Engine, turnId: string, text: string) =>
+  $.prompt.submit({ text, wait: false, turnId, origin: { kind: 'composer' } })
+
+export const completeSubagent =($: Engine, turnId: string, agentId: string, answer: string) => {
   const end = { answer, durationMs: 900, isAborted: false, turnId, reason: 'answer', agentId } as const
 
   return $.turn.complete(end as Omit<typeof end, 'agentId'>)
