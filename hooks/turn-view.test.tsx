@@ -380,6 +380,22 @@ describe('a message the person sent while the turn ran', () => {
     expect(lead?.text).toMatch(/^\S+ for 4s · 2 steering messages$/)
   })
 
+  test('counts and folds only what the person typed, trimmed, and leaves a notice or a slash command out', async ($, on) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    await $.turn.start({ text: 'think', turnId: 'm' })
+    await submitMidTurn($, 'm', '  be brief  ')
+    await $.prompt.submit({ text: 'a task finished', wait: false, turnId: 'm', origin: { kind: 'task-notification' } })
+    await $.prompt.submit({ text: '/compact', wait: false, turnId: 'm', origin: { kind: 'composer' }, command: { name: 'compact', args: '' } })
+    await appendText($, 'm-b', 'Brief (m).')
+    await $.turn.complete({ answer: 'Brief (m).', durationMs: 4200, isAborted: false, turnId: 'm', reason: 'answer' })
+    const lead = await (await mountAnswer($, 'Brief (m).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 4s · 1 steering message$/)
+    expect(isHidden(await (await mountUserRow($, 'be brief')).drawn())).toBe(true)
+    expect(isHidden(await (await mountUserRow($, '/compact')).drawn())).toBe(false)
+  })
+
   test('leaves the line as it was on a turn with no message', async ($, on) => {
     await runSteeredTurn($, on, [])
     const lead = await (await mountAnswer($, 'All done (s).')).find({ key: 'tidy-turns:lead' })
