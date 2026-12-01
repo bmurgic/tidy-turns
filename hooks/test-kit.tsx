@@ -1,4 +1,4 @@
-import type { On, RenderElement, RenderViewport, TurnStepChunk, TurnStepInput } from 'claude-code'
+import type { On, RenderElement, RenderViewport } from 'claude-code'
 import { expect, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -22,12 +22,12 @@ const textRow = (text: string, isFirstOfReply = false) => ({
 })
 
 // The kit has no transcript store beneath session.append; the mod records before next.
-export const storeMissing = (error: Error) => expect(error.message).toContain('no implementation for session.append')
+const storeMissing = (error: Error) => expect(error.message).toContain('no implementation for session.append')
 
 // The kit types only this build's built-in tools and the message shapes it knows.
-export type ToolCallArgs = Parameters<Engine['tool']['call']>[0]
+type ToolCallArgs = Parameters<Engine['tool']['call']>[0]
 
-export type AppendedMessage = Parameters<Engine['session']['append']>[0]['message']
+type AppendedMessage = Parameters<Engine['session']['append']>[0]['message']
 
 // One assistant message of the running turn, its content blocks as the model wrote them.
 export const appendModelReply = ($: Engine, uuid: string, content: unknown[]) =>
@@ -55,7 +55,7 @@ export const startSubagent = ($: Engine, turnId: string, agentId: string) => {
 export const submitMidTurn = ($: Engine, turnId: string, text: string) =>
   $.prompt.submit({ text, wait: false, turnId, origin: { kind: 'composer' } })
 
-export const completeSubagent =($: Engine, turnId: string, agentId: string, answer: string) => {
+export const completeSubagent = ($: Engine, turnId: string, agentId: string, answer: string) => {
   const end = { answer, durationMs: 900, isAborted: false, turnId, reason: 'answer', agentId } as const
 
   return $.turn.complete(end as Omit<typeof end, 'agentId'>)
@@ -81,22 +81,17 @@ export const summaryRowText = async (answer: Awaited<ReturnType<typeof mountAnsw
   (await answer.find({ key: `tidy-turns:row:${group}` }))?.text
 
 // Stand-ins for the engine beneath the plugin.
-// Calls a test keeps running until it settles the promise, by tool_use_id.
-export const heldCalls = new Map<string, Promise<void>>()
 
 // The time the kit's clock reads: 2:41 PM on Nov 18, 2026, local wherever the tests run.
 const FIXED_NOW = new Date(2026, 10, 18, 14, 41).getTime()
 
 // Returns the kit's clock, for a test that moves it.
 export const stubEngine = (on: On) => {
-  heldCalls.clear()
   const clock = mock.clock(on, { now: FIXED_NOW })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
-  on('tool.call', async (_$, e) => {
-    await heldCalls.get(e.tool_use_id)
-
-    return e.tool_use_id.includes('fail') ? { isError: true, result: 'boom' } : { result: { stdout: 'a', stderr: '', interrupted: false } }
-  })
+  on('tool.call', (_$, e) =>
+    e.tool_use_id.includes('fail') ? { isError: true, result: 'boom' } : { result: { stdout: 'a', stderr: '', interrupted: false } },
+  )
   on('ui.log', () => ({ value: undefined }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('ui.render', ($, e) => {
@@ -109,27 +104,6 @@ export const stubEngine = (on: On) => {
 }
 
 export const appendText = ($: Engine, uuid: string, text: string) => appendModelReply($, uuid, [{ type: 'text', text }])
-
-// Streams each model request's chunks in order; a request past the list streams
-// none. The kit takes the hooks beneath the plugins only before the test first calls $.
-export const stubSteps = (on: On, steps: TurnStepChunk[][]) => {
-  let next = 0
-  on('turn.step', async function* (_$, e) {
-    for (const chunk of steps[next++] ?? []) {
-      yield chunk
-    }
-
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null }
-  })
-}
-
-// Runs one model request of turn `live` to its end. The kit types no agentId on a
-// step; a subagent's step carries one.
-export const runStep = async ($: Engine, agentId?: string) => {
-  const input = { turnId: 'live', index: 0, model: 'claude-opus-5-5', messageCount: 1, agentId }
-  const stream = $.turn.step(input as TurnStepInput)
-  while (!(await stream.next()).done) {}
-}
 
 // One turn up to its answer: a working note, a Bash call, then the final answer.
 export const runTurn = async ($: Engine, turnId: string) => {
@@ -273,11 +247,11 @@ export const drawText = async ($: Engine, text: string, surface: Surface) => (aw
 
 // A turn that writes a note, runs an Explore subagent through an Agent call, then
 // answers. The subagent's run raises its own turn.start and turn.complete.
-export const runSubagentTurn = async ($: Engine, turnId: string) => {
+export const runSubagentTurn = async ($: Engine, turnId: string, agentAnswer = ` Found it (${turnId}).\n`) => {
   await $.turn.start({ text: 'list files', turnId })
   await appendText($, `${turnId}-a`, `Let me look (${turnId}).`)
   await startSubagent($, `${turnId}-sub`, `${turnId}-agent`)
-  await completeSubagent($, `${turnId}-sub`, `${turnId}-agent`, ` Found it (${turnId}).\n`)
+  await completeSubagent($, `${turnId}-sub`, `${turnId}-agent`, agentAnswer)
   await callUntypedTool($, 'Agent', `${turnId}-agent-call`)
   await appendText($, `${turnId}-b`, `Found one file (${turnId}).`)
   await finishTurn($, turnId)

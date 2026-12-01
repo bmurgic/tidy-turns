@@ -1,8 +1,24 @@
 import type { On } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, Mounted } from 'claude-code/testing'
 
-import { appendModelReply, appendText, completeSubagent, finishTurn, isDrawnInOrder, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn } from './test-kit'
+import { appendModelReply, appendText, completeSubagent, finishTurn, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn, toolRow } from './test-kit'
+
+// Every summary item off, so the line has no summary rows.
+const NO_ITEMS = {
+  showToolCount: false,
+  showToolKinds: false,
+  showSubagents: false,
+  showFilesChanged: false,
+  showFailures: false,
+  showEndReason: false,
+  showSessionTools: false,
+  showTokens: false,
+  showModel: false,
+  showSkills: false,
+  showToolSearches: false,
+  showMcpCalls: false,
+}
 
 describe("an open turn's work", () => {
   type Block = { text: string } | { callId: string; command: string }
@@ -40,21 +56,6 @@ describe("an open turn's work", () => {
     return answer
   }
 
-  // Every summary item off, so the line has no summary rows.
-  const NO_ITEMS = {
-    showToolCount: false,
-    showToolKinds: false,
-    showSubagents: false,
-    showFilesChanged: false,
-    showFailures: false,
-    showEndReason: false,
-    showSessionTools: false,
-    showTokens: false,
-    showModel: false,
-    showSkills: false,
-    showToolSearches: false,
-    showMcpCalls: false,
-  }
 
   // The /tidy-turns command, which turns folding off from its default of on.
   const turnFoldingOff = ($: Engine) =>
@@ -72,78 +73,103 @@ describe("an open turn's work", () => {
 
   const textOf = async (answer: Awaited<ReturnType<typeof mountAnswer>>, key: string) => (await answer.find({ key }))?.text
 
-  test('draws the turn below the tree in order: notes, their runs, the subagent, then the answer', async ($, on) => {
+  const mountTurnRow = ($: Engine, component: 'ToolUse' | 'ToolResult', id: string) =>
+    $.ui.mount({ plugin: 'tidy-turns', surface: 'terminal', component, props: toolRow(id) })
+
+  const mountReadGroup = ($: Engine, ids: string[]) =>
+    $.ui.mount({
+      plugin: 'tidy-turns',
+      surface: 'terminal',
+      component: 'ToolGroup',
+      props: {
+        calls: ids.map(tool_use_id => ({ ...toolRow(tool_use_id), tool: 'Read', input: { file_path: '/w/a.ts' } })),
+        isActive: false,
+        isExpanded: false,
+      },
+    })
+
+  const mountBackgroundHint = ($: Engine, id: string) =>
+    $.ui.mount({
+      plugin: 'tidy-turns',
+      surface: 'terminal',
+      component: 'ToolProgress',
+      props: { tool_use_id: id, kind: 'background_hint', hint: 'ctrl+b to run in background' },
+    })
+
+  // The rows the turn drew above its line: a call, its result, the hint under a
+  // call, a group of its calls, and a note. Each draws through the engine while
+  // the turn is open.
+  const mountTurnRows = async ($: Engine) => [
+    await mountTurnRow($, 'ToolUse', 'w-fail'),
+    await mountTurnRow($, 'ToolResult', 'w-a'),
+    await mountBackgroundHint($, 'w-c'),
+    await mountReadGroup($, ['w-a', 'w-b']),
+    await mountAnswer($, 'Second note.'),
+  ]
+
+  const drawsThroughEngine = async (row: Pick<Mounted, 'find'>) =>
+    (await row.find({ type: 'Text', text: /^engine (row|group expanded=false)$/ })) !== undefined
+
+  test("opening the turn draws its rows above the line through the engine, and closing folds them again", async ($, on) => {
     await runWorkTurn($, on)
+    const rows = await mountTurnRows($)
+
+    for (const row of rows) {
+      expect(isHidden(await row.drawn())).toBe(true)
+    }
+
     const answer = await openAnswer($)
 
-    expect(await textOf(answer, 'tidy-turns:note:0')).toBe('⏺ First note.')
-    expect(await textOf(answer, 'tidy-turns:call:w-b')).toBe('  ⎿ Bash second ▸ 2 calls')
-    expect(await textOf(answer, 'tidy-turns:note:1')).toBe('⏺ Second note.')
-    expect(await textOf(answer, 'tidy-turns:agent-answer:0')).toBe('› Found it (w).')
-    // The answer row draws the answer itself, so the copy leaves it out.
-    expect(await answer.find({ key: 'tidy-turns:note:2' })).toBeUndefined()
-
-    const drawn = JSON.stringify(await answer.drawn())
-    const marks = [
-      'tidy-turns:row:activity',
-      'tidy-turns:note:0',
-      'tidy-turns:call:w-b',
-      'tidy-turns:note:1',
-      'tidy-turns:failed:w-fail',
-      'tidy-turns:call:w-c',
-      'tidy-turns:agent-answer:0',
-      'engine row',
-    ]
-    expect(isDrawnInOrder(drawn, marks)).toBe(true)
-  })
-
-  test('opens a run of the copy to every call on a click, and closes it on a second', async ($, on) => {
-    await runWorkTurn($, on)
-    const answer = await openAnswer($)
-
-    await answer.press({ key: 'tidy-turns:call:w-b' })
-    expect(await textOf(answer, 'tidy-turns:call:w-a')).toBe('  ⎿ Bash first ▾')
-    expect(await textOf(answer, 'tidy-turns:call:w-b')).toBe('    Bash second')
-
-    await answer.press({ key: 'tidy-turns:call:w-a' })
-    expect(await textOf(answer, 'tidy-turns:call:w-b')).toBe('  ⎿ Bash second ▸ 2 calls')
-    expect(await answer.find({ key: 'tidy-turns:call:w-a' })).toBeUndefined()
-  })
-
-  test('draws a failed call of the copy as a red line and leaves it out of its run', async ($, on) => {
-    await runWorkTurn($, on)
-    const answer = await openAnswer($)
-
-    expect((await answer.find({ type: 'Text', text: '  ⎿ Bash false · failed' }))?.props.color).toBe('error')
-    expect(await textOf(answer, 'tidy-turns:call:w-c')).toBe('  ⎿ Bash third')
-  })
-
-  test('closing the line removes the copy', async ($, on) => {
-    await runWorkTurn($, on)
-    const answer = await openAnswer($)
+    for (const row of rows) {
+      expect(await drawsThroughEngine(row)).toBe(true)
+    }
+    // The line draws no copy of the work under it.
+    expect(JSON.stringify(await answer.drawn())).not.toContain('First note.')
 
     await answer.press({ key: 'tidy-turns:lead' })
 
-    expect(await answer.find({ key: 'tidy-turns:note:0' })).toBeUndefined()
-    expect(await answer.find({ key: 'tidy-turns:call:w-b' })).toBeUndefined()
-    expect((await answer.find({ key: 'tidy-turns:work' }))?.text).toBe(' ▸')
+    for (const row of rows) {
+      expect(isHidden(await row.drawn())).toBe(true)
+    }
   })
 
-  test(
-    'opens the work with every summary item off, drawing the copy and no tree',
-    { options: NO_ITEMS },
-    async ($, on) => {
-      await runWorkTurn($, on)
-      const answer = await mountAnswer($, 'All done (w).')
+  test('opens the work with every summary item off, drawing its rows and no tree', { options: NO_ITEMS }, async ($, on) => {
+    await runWorkTurn($, on)
+    const answer = await mountAnswer($, 'All done (w).')
+    const call = await mountTurnRow($, 'ToolUse', 'w-a')
 
-      expect(await textOf(answer, 'tidy-turns:work')).toBe(' ▸')
+    expect(await textOf(answer, 'tidy-turns:work')).toBe(' ▸')
 
-      await answer.press({ key: 'tidy-turns:lead' })
+    await answer.press({ key: 'tidy-turns:lead' })
 
-      expect(await textOf(answer, 'tidy-turns:note:0')).toBe('⏺ First note.')
-      expect(JSON.stringify(await answer.drawn())).not.toContain('tidy-turns:row:')
+    expect(await drawsThroughEngine(call)).toBe(true)
+    expect(JSON.stringify(await answer.drawn())).not.toContain('tidy-turns:row:')
+  })
+
+  // Turns with no note before the answer, so only their calls or their subagent's
+  // answer give them rows to unfold.
+  const NOTELESS_TURNS = {
+    'a call': async ($: Engine) => {
+      await $.turn.start({ text: 'list', turnId: 'q' })
+      await $.tool.call({ tool: 'Bash', tool_use_id: 'q-a', command: 'ls' })
     },
-  )
+    "a subagent's answer": async ($: Engine) => {
+      await $.turn.start({ text: 'explore', turnId: 'q' })
+      await startSubagent($, 'q-sub', 'q-agent')
+      await completeSubagent($, 'q-sub', 'q-agent', 'Found it (q).')
+    },
+  }
+
+  for (const [shape, runWork] of Object.entries(NOTELESS_TURNS)) {
+    test(`opens a turn whose only work is ${shape}, with every summary item off`, { options: NO_ITEMS }, async ($, on) => {
+      stubEngine(on)
+      await runWork($)
+      await appendText($, 'q-b', 'Answer (q).')
+      await $.turn.complete({ answer: 'Answer (q).', durationMs: 4200, isAborted: false, turnId: 'q', reason: 'answer' })
+
+      expect(await textOf(await mountAnswer($, 'Answer (q).'), 'tidy-turns:work')).toBe(' ▸')
+    })
+  }
 
   test('shows no arrow with every summary item off while folding is off, since the work already shows above', { options: NO_ITEMS }, async ($, on) => {
     const answer = await mountPlainAnswer($, on)
@@ -176,22 +202,12 @@ describe("an open turn's work", () => {
     expect((await tooNarrow.find({ type: 'Text', text: /^✻ / }))?.text).toBe(`✻ ${lead}`)
   })
 
-  test('leaves the copy out while folding is off, since the rows above already show the work', async ($, on) => {
-    await runWorkTurn($, on)
-    await turnFoldingOff($)
-    const answer = await openAnswer($)
-
-    expect(await answer.find({ key: 'tidy-turns:row:activity' })).toBeDefined()
-    expect(await answer.find({ key: 'tidy-turns:note:0' })).toBeUndefined()
-  })
-
   test('draws the engine answer row alone while the ctrl+o transcript is open', async ($, on) => {
     await runWorkTurn($, on)
     await openAnswer($)
     await mountPrompt($, 'look around', true)
     const answer = await mountAnswer($, 'All done (w).')
 
-    expect(await answer.find({ key: 'tidy-turns:note:0' })).toBeUndefined()
     expect(await answer.find({ key: 'tidy-turns:line' })).toBeUndefined()
     expect(await answer.find({ type: 'Text', text: 'engine row' })).toBeDefined()
 
@@ -274,42 +290,74 @@ describe('the end time at the right of the line', () => {
 describe('a message the person sent while the turn ran', () => {
   const call = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: id } })
 
-  // A note over calls a and b, the person's message while they run, then call c
-  // and the answer.
-  const runSteeredTurn = async ($: Engine, on: On, messages: string[]) => {
+
+  // A running turn with a note and a call, then the person's messages.
+  const startSteeredTurn = async ($: Engine, on: On, messages: string[]) => {
     stubEngine(on)
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     await $.turn.start({ text: 'look around', turnId: 's' })
-    await appendModelReply($, 's-1', [{ type: 'text', text: 'First note.' }, call('a'), call('b')])
+    await appendModelReply($, 's-1', [{ type: 'text', text: 'First note.' }, call('a')])
     await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'a' })
-    await $.tool.call({ tool: 'Bash', tool_use_id: 'b', command: 'b' })
     for (const message of messages) {
       await submitMidTurn($, 's', message)
     }
-    await appendModelReply($, 's-2', [call('c')])
-    await $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'c' })
+  }
+
+  const finishSteeredTurn = async ($: Engine) => {
     await appendText($, 's-3', 'All done (s).')
     await $.turn.complete({ answer: 'All done (s).', durationMs: 4200, isAborted: false, turnId: 's', reason: 'answer' })
+  }
+
+  const runSteeredTurn = async ($: Engine, on: On, messages: string[]) => {
+    await startSteeredTurn($, on, messages)
+    await finishSteeredTurn($)
   }
 
   const mountUserRow = ($: Engine, text: string) =>
     $.ui.mount({ plugin: 'tidy-turns', surface: 'terminal', component: 'UserMessage', props: { text, origin: { kind: 'composer' as const }, isExpanded: false } })
 
-  test('folds away with its turn, while the prompt that started the turn stays', async ($, on) => {
-    await runSteeredTurn($, on, ['also check the tests'])
+  test('stays while its turn runs, folds away with the turn, and leaves the prompt that started it', async ($, on) => {
+    await startSteeredTurn($, on, ['also check the tests'])
+    const message = await mountUserRow($, 'also check the tests')
 
-    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(true)
+    expect(isHidden(await message.drawn())).toBe(false)
+
+    await finishSteeredTurn($)
+
+    expect(isHidden(await message.drawn())).toBe(true)
     expect(isHidden(await (await mountUserRow($, 'look around')).drawn())).toBe(false)
   })
 
-  test('draws in the open copy where it was sent, between the calls before it and after it', async ($, on) => {
+  test('leaves a row the person did not write, though its text matches the message', async ($, on) => {
     await runSteeredTurn($, on, ['also check the tests'])
-    const answer = await mountAnswer($, 'All done (s).')
-    await answer.press({ key: 'tidy-turns:lead' })
+    const notice = await $.ui.mount({
+      plugin: 'tidy-turns',
+      surface: 'terminal',
+      component: 'UserMessage',
+      props: { text: 'also check the tests', origin: { kind: 'task-notification' as const }, isExpanded: false },
+    })
 
-    expect((await answer.find({ key: 'tidy-turns:message:0' }))?.text).toBe('❯ also check the tests')
-    const marks = ['tidy-turns:note:0', 'tidy-turns:call:b', 'tidy-turns:message:0', 'tidy-turns:call:c', 'engine row']
-    expect(isDrawnInOrder(JSON.stringify(await answer.drawn()), marks)).toBe(true)
+    expect(isHidden(await notice.drawn())).toBe(false)
+  })
+
+  test('draws through the engine once its turn opens', async ($, on) => {
+    await runSteeredTurn($, on, ['also check the tests'])
+    const message = await mountUserRow($, 'also check the tests')
+
+    await (await mountAnswer($, 'All done (s).')).press({ key: 'tidy-turns:lead' })
+
+    expect(await message.find({ type: 'Text', text: 'engine row' })).toBeDefined()
+  })
+
+  test('gives a turn whose only folded row is the message an arrow, with every summary item off', { options: NO_ITEMS }, async ($, on) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    await $.turn.start({ text: 'think', turnId: 'm' })
+    await submitMidTurn($, 'm', 'be brief')
+    await appendText($, 'm-b', 'Brief (m).')
+    await $.turn.complete({ answer: 'Brief (m).', durationMs: 4200, isAborted: false, turnId: 'm', reason: 'answer' })
+
+    expect((await (await mountAnswer($, 'Brief (m).')).find({ key: 'tidy-turns:work' }))?.text).toBe(' ▸')
   })
 
   test('is counted on the line after a middle dot, one or many', async ($, on) => {
