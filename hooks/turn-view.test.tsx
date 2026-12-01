@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { appendModelReply, appendText, completeSubagent, finishTurn, isDrawnInOrder, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine } from './test-kit'
+import { appendModelReply, appendText, completeSubagent, finishTurn, isDrawnInOrder, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn } from './test-kit'
 
 describe("an open turn's work", () => {
   type Block = { text: string } | { callId: string; command: string }
@@ -268,5 +268,61 @@ describe('the end time at the right of the line', () => {
     expect(await answer.find({ key: 'tidy-turns:time' })).toBeUndefined()
     expect(line?.props.width).toBeUndefined()
     expect(line?.text).toBe(`✻ ${(await answer.find({ key: 'tidy-turns:lead' }))?.text} ▸`)
+  })
+})
+
+describe('a message the person sent while the turn ran', () => {
+  const call = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: id } })
+
+  // A note over calls a and b, the person's message while they run, then call c
+  // and the answer.
+  const runSteeredTurn = async ($: Engine, on: On, messages: string[]) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    await $.turn.start({ text: 'look around', turnId: 's' })
+    await appendModelReply($, 's-1', [{ type: 'text', text: 'First note.' }, call('a'), call('b')])
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'a' })
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'b', command: 'b' })
+    for (const message of messages) {
+      await submitMidTurn($, 's', message)
+    }
+    await appendModelReply($, 's-2', [call('c')])
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'c', command: 'c' })
+    await appendText($, 's-3', 'All done (s).')
+    await $.turn.complete({ answer: 'All done (s).', durationMs: 4200, isAborted: false, turnId: 's', reason: 'answer' })
+  }
+
+  const mountUserRow = ($: Engine, text: string) =>
+    $.ui.mount({ plugin: 'tidy-turns', surface: 'terminal', component: 'UserMessage', props: { text, origin: { kind: 'composer' as const }, isExpanded: false } })
+
+  test('folds away with its turn, while the prompt that started the turn stays', async ($, on) => {
+    await runSteeredTurn($, on, ['also check the tests'])
+
+    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(true)
+    expect(isHidden(await (await mountUserRow($, 'look around')).drawn())).toBe(false)
+  })
+
+  test('draws in the open copy where it was sent, between the calls before it and after it', async ($, on) => {
+    await runSteeredTurn($, on, ['also check the tests'])
+    const answer = await mountAnswer($, 'All done (s).')
+    await answer.press({ key: 'tidy-turns:lead' })
+
+    expect((await answer.find({ key: 'tidy-turns:message:0' }))?.text).toBe('❯ also check the tests')
+    const marks = ['tidy-turns:note:0', 'tidy-turns:call:b', 'tidy-turns:message:0', 'tidy-turns:call:c', 'engine row']
+    expect(isDrawnInOrder(JSON.stringify(await answer.drawn()), marks)).toBe(true)
+  })
+
+  test('is counted on the line after a middle dot, one or many', async ($, on) => {
+    await runSteeredTurn($, on, ['also check the tests', 'and the docs'])
+    const lead = await (await mountAnswer($, 'All done (s).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 4s · 2 steering messages$/)
+  })
+
+  test('leaves the line as it was on a turn with no message', async ($, on) => {
+    await runSteeredTurn($, on, [])
+    const lead = await (await mountAnswer($, 'All done (s).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 4s$/)
   })
 })

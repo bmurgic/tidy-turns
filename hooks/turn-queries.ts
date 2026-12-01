@@ -38,6 +38,17 @@ export const subagentRowTurnId = (all: Turns, row: { text: string; task?: { tool
         (row.from !== undefined && turn.agentAnswers.includes(row.text.trim()))),
   )?.[0]
 
+// Where a message the person wrote comes from: the terminal, or Remote Control.
+export const PERSON_ORIGINS: readonly string[] = ['composer', 'bridge']
+
+// The finished turn a message the person sent while it ran belongs to, by its text.
+export const steeringRowTurnId = (all: Turns, row: { text: string; origin: { kind: string } }) =>
+  PERSON_ORIGINS.includes(row.origin.kind)
+    ? Object.entries(all).find(
+        ([, turn]) => turn.durationMs !== undefined && (turn.steeringMessages ?? []).some(message => message.text === row.text.trim()),
+      )?.[0]
+    : undefined
+
 // The turn that started a subagent, so an answer that comes after the turn still finds it.
 export const agentOwnerId = (all: Turns, agentId: string) =>
   Object.entries(all).find(([, turn]) => turn.spawnedAgentIds.includes(agentId))?.[0]

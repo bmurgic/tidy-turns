@@ -224,24 +224,37 @@ type Step =
   | { kind: 'run'; calls: LiveCall[] }
   | { kind: 'failed'; call: LiveCall }
   | { kind: 'agent-answer'; index: number; text: string }
+  | { kind: 'message'; index: number; text: string }
 
-// The turn's notes, runs, and failed calls in the order they came, then what its
-// subagents answered. The last text is the answer, which the row draws itself.
-// A run shows where its first call that did not fail came; a failed call where it came.
+// The turn's notes, runs, failed calls, and the person's messages in the order they
+// came, then what its subagents answered. The last text is the answer, which the row
+// draws itself. A run shows where its first call that did not fail came; a failed
+// call where it came; a message before the first call and note that came after it.
 const turnSteps = (turn: Turn): Step[] => {
   const notes = turn.texts.slice(0, -1)
+  const messages = turn.steeringMessages ?? []
   const steps: Step[] = []
   const placedRunIds = new Set<string>()
   let nextNote = 0
+  let nextMessage = 0
 
-  const addNotesUpTo = (count: number) => {
+  const addMessagesUpTo = (callCount: number, noteCount: number) => {
+    for (let message = messages[nextMessage]; message !== undefined && message.callsBefore <= callCount && message.textsBefore <= noteCount; message = messages[nextMessage]) {
+      steps.push({ kind: 'message', index: nextMessage, text: message.text })
+      nextMessage += 1
+    }
+  }
+
+  const addNotesUpTo = (count: number, callCount: number) => {
     for (; nextNote < Math.min(count, notes.length); nextNote += 1) {
+      addMessagesUpTo(callCount, nextNote)
       steps.push({ kind: 'note', index: nextNote, text: notes[nextNote] as string })
     }
   }
 
-  for (const call of turn.calls) {
-    addNotesUpTo(call.textsBefore)
+  for (const [callIndex, call] of turn.calls.entries()) {
+    addNotesUpTo(call.textsBefore, callIndex)
+    addMessagesUpTo(callIndex, nextNote)
 
     if (call.state === 'failed') {
       steps.push({ kind: 'failed', call })
@@ -251,7 +264,8 @@ const turnSteps = (turn: Turn): Step[] => {
     }
   }
 
-  addNotesUpTo(notes.length)
+  addNotesUpTo(notes.length, turn.calls.length)
+  addMessagesUpTo(Infinity, Infinity)
 
   return [...steps, ...turn.agentAnswers.map((text, index): Step => ({ kind: 'agent-answer', index, text }))]
 }
@@ -280,6 +294,12 @@ export const drawTurnCopy = (ui: Ui, { turn, openRunIds, onToggleRun, columns }:
         }
         case 'failed':
           return drawFailedCall(ui, step.call, ' · failed', columns)
+        case 'message':
+          return (
+            <ui.Box key={`tidy-turns:message:${step.index}`} marginTop={1}>
+              <ui.Text>❯ {step.text}</ui.Text>
+            </ui.Box>
+          )
         case 'agent-answer':
           return (
             <ui.Box key={`tidy-turns:agent-answer:${step.index}`} marginTop={1}>

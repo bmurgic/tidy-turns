@@ -28,13 +28,14 @@ Click the line to open the turn under it. A summary comes first, then the turn's
 
 While the turn is open, the line is bright and its star and tree are orange. While it's closed, the line is dim. Click the line again to close it. When you scroll up to an older turn, the line stays where it is, so you can open and close the turn without moving the mouse. For the newest turn at the bottom of a full screen, the line moves up by the height of what opens under it.
 
-The work under an open line is a copy the plugin draws from what it recorded: Claude's notes, each run of tool calls as one row, failed calls in red, and the first line of each subagent's answer. It has no tool output and no diffs. Click a run's row to open every call in it. Subagent answers come last, just above the answer. The rows the turn first drew above the line stay hidden.
+The work under an open line is a copy the plugin draws from what it recorded: Claude's notes, each run of tool calls as one row, failed calls in red, each message you sent while the turn ran at the point you sent it, such as `❯ also check the tests`, and the first line of each subagent's answer. It has no tool output and no diffs. Click a run's row to open every call in it. Subagent answers come last, just above the answer. The rows the turn first drew above the line stay hidden.
 
 ## What it changes
 
 - Each finished turn's tool calls and notes fold away.
 - While a turn runs, Claude's notes stay. The tool calls between two notes share one dim row that shows the call running now, such as `  ⎿ Edit src/app.rs`. When Claude starts writing the next call, the row switches to it right away. It shows the tool first, such as `  ⎿ Bash`, and adds the target once Claude finishes the call. Calls that run at once get a line each. Click the row to open every call of that run, and click it again to close it. The `⎿` shows only for calls that come after a note. With no note before them, the row starts with `⏺` instead. A call's output is never drawn. A call that fails or is interrupted gets its own red line, such as `⏺ Bash false · failed`. The row folds away with the rest when the turn ends. Turn off `compactLiveCalls` to see every call as Claude Code draws it.
 - The `✻ Verb for 7s` line moves above the answer and replaces Claude Code's own line under it.
+- A message you send while a turn runs folds away with the turn, so the folded turn never shows it above work that came before it. The line counts those messages, such as `✻ Baked for 28s · 1 steering message`.
 - The right end of that line shows when the answer finished, in your computer's local time, such as `2:41 PM`. A turn from an earlier day adds the date, such as `Nov 17 2:41 PM`, and a turn from an earlier year adds the year too. When the terminal is too narrow for the time, the line leaves the time out and never wraps.
 - Replies appear whole when each text block ends, not word by word. This one applies on every surface, not only the terminal.
 
@@ -43,6 +44,7 @@ The desktop app draws turns its own way, so the plugin folds nothing there.
 ## Known limitations
 
 - The advisor's `Advising using …` row stays above a finished turn's line, and it stays there when you open the turn. Claude Code draws that row without a `ui.render` event, so no plugin can hide it. The plugin still records the call and counts it with the turn's other calls. Hiding the row needs Claude Code to raise a `ToolUse` render event for calls the API runs itself, and that change is waiting on Anthropic.
+- The plugin finds a folded message's row by its text, since the row carries no id. If you later send a prompt with exactly the same text as a message you sent during an earlier turn, such as `continue`, that prompt's row folds away too.
 
 ## What it hooks
 
@@ -55,7 +57,7 @@ The plugin is one hooks module, `hooks/register.tsx`. It records each turn with 
 | `turn.start`, `turn.complete` | Starts a turn's record, then saves its duration, verb, and how it ended. |
 | `tool.call` | Counts the turn's tool calls by tool name, and notes which failed and which files an edit changed. It passes every call on unchanged and never makes a call of its own. |
 | `session.append` for responses | Records the text of each reply, so the plugin can tell working notes from the final answer. |
-| `session.append` for prompts, `prompt.submit` | Starts a new row of calls after a prompt, or after a message sent while the turn runs. The plugin reads that message at `prompt.submit`, not from its attachment row: on a Team or Enterprise login Claude Code passes user plugins by on attachment rows, and says so each time. |
+| `session.append` for prompts, `prompt.submit` | Starts a new row of calls after a prompt, or after a message sent while the turn runs. The plugin reads that message at `prompt.submit`, not from its attachment row: on a Team or Enterprise login Claude Code passes user plugins by on attachment rows, and says so each time. A message you wrote is kept with its turn, so it folds with the turn. |
 | `turn.step` | Holds each reply's text until the block is whole, then passes it on. Adds each model request's output token count, and records the model name. |
 | `ui.render` | Draws the folded turn, the `✻ Verb for 7s` line, the summary, and the open turn's copy of its work in the terminal. Draws a running turn's tool calls as one line each, and opens a live group of reads and searches into one line per call. |
 
