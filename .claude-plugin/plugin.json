@@ -23,12 +23,6 @@
   ],
   "types": "./types/index.d.ts",
   "userConfig": {
-    "compactLiveCalls": {
-      "type": "boolean",
-      "title": "Live view: one line per tool call",
-      "description": "While a turn runs, draw each tool call as one line, such as ⎿ Edit src/app.rs, under the note before it",
-      "default": true
-    },
     "showToolCount": {
       "type": "boolean",
       "title": "Summary: tool call count",

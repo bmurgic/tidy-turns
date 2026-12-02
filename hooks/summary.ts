@@ -9,10 +9,8 @@ const formatDuration = (durationMs: number) => {
   return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
 }
 
-// The person's settings, from the manifest's userConfig: whether the live view
-// draws each call as one line, and which summary items show.
+// The person's settings, from the manifest's userConfig: which summary items show.
 export type Settings = {
-  compactLiveCalls: boolean
   showToolCount: boolean
   showToolKinds: boolean
   showSubagents: boolean
@@ -28,7 +26,6 @@ export type Settings = {
 }
 
 export const readSettings = (options: PluginOptions): Settings => ({
-  compactLiveCalls: options.compactLiveCalls !== false,
   showToolCount: options.showToolCount !== false,
   showToolKinds: options.showToolKinds !== false,
   showSubagents: options.showSubagents !== false,

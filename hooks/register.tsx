@@ -1,17 +1,16 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, ResolveInput, TurnCompleteInput, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, ResolveInput, TurnCompleteInput, TurnStepResult } from 'claude-code'
 
 import type { Turn } from '../types'
 import { describeEndTime, describeLead, readSettings, type Settings, summaryGroups } from './summary'
-import { answeredTurnId, agentOwnerId, findCall, isFoldedText, isFoldedTool, PERSON_ORIGINS, runCalls, steeringRowTurnId, subagentRowTurnId } from './turn-queries'
-import { addOnce, addReplyBlocks, addStreamedCall, EMPTY_TURN, type StreamPlace, endedCallChange, replyBlocks, withCallState, withoutStreamedCalls } from './turn-record'
-import { DEFAULT_COLUMNS, drawAnswerLine, drawFailedCall, drawRun, drawTurnCopy, hasTurnWork } from './turn-view'
+import { answeredTurnId, agentOwnerId, closedTurns, isFoldedSteeringRow, isFoldedSubagentRow, isFoldedText, isFoldedTool, PERSON_ORIGINS } from './turn-queries'
+import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks } from './turn-record'
+import { DEFAULT_COLUMNS, drawAnswerLine, hasTurnWork } from './turn-view'
 
 const turns = atom({ plugin: 'tidy-turns', key: 'turns' } as const, {})
 const runningTurnId = atom({ plugin: 'tidy-turns', key: 'runningTurnId' } as const, null)
 const isFolding = atom({ plugin: 'tidy-turns', key: 'isFolding' } as const, true)
 const openTurnIds = atom({ plugin: 'tidy-turns', key: 'openTurnIds' } as const, [])
-const openRunIds = atom({ plugin: 'tidy-turns', key: 'openRunIds' } as const, [])
 
 // Claude Code's own past-tense turn verbs, as its 2.1.286 build lists them.
 const VERBS = ['Baked', 'Brewed', 'Churned', 'Cogitated', 'Cooked', 'Crunched', 'Sautéed', 'Worked']
@@ -59,18 +58,23 @@ type RowNext<Row> = Parameters<MatchedHook<'ui.render', Row>>[2]
 
 const toggleId = (ids: string[], id: string) => (ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id])
 
-// A click on a Worked for line opens or closes that turn's summary alone. Each
-// toggle names its own atom: the engine's scan of the module reads the state it
-// writes off each update call.
-const toggleSummary = async ($: EngineInterface, turnId: string) => {
+// A click on a Worked for line opens or closes that turn alone: its summary under
+// the line, and its rows above the line as Claude Code drew them. The redraw
+// reaches those rows too. The toggle names its atom: the engine's scan of the
+// module reads the state it writes off each update call.
+const toggleTurn = async ($: EngineInterface, turnId: string) => {
   await update($, openTurnIds, ids => toggleId(ids, turnId))
   $.ui.invalidate('ui.render')
 }
 
-// A click on a run's row opens it to every call, or closes it again.
-const toggleRun = async ($: EngineInterface, runId: string) => {
-  await update($, openRunIds, ids => toggleId(ids, runId))
-  $.ui.invalidate('ui.render')
+// Every stored turn, and the ids of the open ones, whose rows draw as Claude Code draws them.
+const readTurnsAndOpenIds = ($: EngineInterface) => Promise.all([read($, turns), read($, openTurnIds)])
+
+// The turns whose calls fold: every turn but the open ones.
+const readClosedTurns = async ($: EngineInterface) => {
+  const [all, openIds] = await readTurnsAndOpenIds($)
+
+  return closedTurns(all, openIds)
 }
 
 // True while the ctrl+o transcript shows. No event says so; the person's prompt
@@ -94,18 +98,6 @@ const recordUsage = async ($: EngineInterface, isMainLoop: boolean, result: Turn
     outputTokens: turn.outputTokens + usage.output_tokens,
     model: isMainLoop ? usage.model : turn.model,
   }))
-}
-
-// The pieces of one text block the step holds back; index -1 holds none.
-type HeldText = { index: number; text: string }
-
-function* releaseHeld(held: HeldText): Generator<TurnStepChunk> {
-  if (held.index !== -1 && held.text.length > 0) {
-    yield { kind: 'text', index: held.index, text: held.text }
-  }
-
-  held.index = -1
-  held.text = ''
 }
 
 const showCommand: Hook<'session.start'> = async ($, e, next) => {
@@ -141,13 +133,8 @@ const recordTurnStart: Hook<'turn.start'> = async ($, e, next) => {
   return next(e)
 }
 
-// Marks a main-loop call running while it runs, and records it once it ends.
+// Records a call once it ends.
 const trackToolCall: Hook<'tool.call'> = async ($, e, next) => {
-  if (e.agentId === undefined) {
-    await addToRunningTurn($, turn => ({ ...turn, calls: withCallState(turn.calls, e.tool_use_id, 'running') }))
-    $.ui.invalidate('ui.render')
-  }
-
   const result = await next(e)
   await addToRunningTurn($, endedCallChange(e, result))
   $.ui.invalidate('ui.render')
@@ -157,32 +144,20 @@ const trackToolCall: Hook<'tool.call'> = async ($, e, next) => {
 
 const RESPONSE_DOOR = { door: 'response' } as const
 
-const PROMPT_DOOR = { door: 'prompt' } as const
-
-const endRunningRow = ($: EngineInterface) => addToRunningTurn($, turn => ({ ...turn, isAfterText: true }))
-
-// A message sent while a turn runs (typed, or a task's notice) carries that turn's
-// id, and ends the run before it as a prompt row does. It is read here, not from
-// its queued_command attachment row: on a Team or Enterprise login Claude Code's
-// sec-default sends attachment rows past user plugins and tells the person about
-// every hook it passed. A typed message counts from Enter, so calls the model
-// already asked for in the reply under way also open the new row. A message the
-// person wrote is kept with the turn, where it came, so it folds away with the turn
-// and its open copy draws it there.
-const endRowForMidTurnMessage: Hook<'prompt.submit'> = async ($, e, next) => {
+// A message the person sent while a turn ran (typed, or sent through Remote
+// Control) carries that turn's id. It is kept with the turn, so its row folds away
+// with the turn. It is read here, not from its queued_command attachment row: on a
+// Team or Enterprise login Claude Code's sec-default sends attachment rows past
+// user plugins and tells the person about every hook it passed.
+const recordSteeringMessage: Hook<'prompt.submit'> = async ($, e, next) => {
   const result = await next(e)
 
-  if (e.turnId === undefined || 'drop' in result) {
+  if (e.turnId === undefined || 'drop' in result || !PERSON_ORIGINS.includes(e.origin.kind) || e.command !== undefined) {
     return result
   }
 
-  const isPersons = PERSON_ORIGINS.includes(e.origin.kind) && e.command === undefined
-  const text = result.text.trim()
-  await addToRunningTurn($, turn => ({
-    ...turn,
-    isAfterText: true,
-    ...(isPersons && { steeringMessages: [...(turn.steeringMessages ?? []), { text, callsBefore: turn.calls.length, textsBefore: turn.texts.length }] }),
-  }))
+  const message = { text: result.text.trim() }
+  await addToRunningTurn($, turn => ({ ...turn, steeringMessages: [...(turn.steeringMessages ?? []), message] }))
 
   return result
 }
@@ -192,9 +167,7 @@ const recordReply: MatchedHook<'session.append', typeof RESPONSE_DOOR> = async (
     const blocks = replyBlocks(e.message.content)
 
     if (blocks.length > 0) {
-      const projectRoot = await $.session.root().catch(() => '')
-      await addToRunningTurn($, turn => addReplyBlocks(turn, blocks, projectRoot))
-      $.ui.invalidate('ui.render')
+      await addToRunningTurn($, turn => addReplyBlocks(turn, blocks))
     }
   }
 
@@ -225,7 +198,7 @@ const finishRunningTurn = async ($: EngineInterface, e: TurnCompleteInput) => {
   const verb = pickVerb()
   // turn.complete carries no time, so the end is when the hook sees it.
   const endedAt = await $.clock.now()
-  await changeTurn($, e.turnId, turn => ({ ...withoutStreamedCalls(turn), durationMs: e.durationMs, verb, endReason: e.reason, endedAt }))
+  await changeTurn($, e.turnId, turn => ({ ...turn, durationMs: e.durationMs, verb, endReason: e.reason, endedAt }))
   await update($, runningTurnId, () => null)
 
   const turn = (await read($, turns))[e.turnId]
@@ -237,80 +210,20 @@ const finishRunningTurn = async ($: EngineInterface, e: TurnCompleteInput) => {
   )
 }
 
-// Records a main-loop call the model has begun to write, before the engine draws
-// its row, so the row joins the run above at once instead of showing below it
-// bare until the reply is stored.
-const recordStreamedCall = async ($: EngineInterface, id: string, tool: string, place: StreamPlace) => {
-  await addToRunningTurn($, turn => addStreamedCall(turn, id, tool, place))
-  $.ui.invalidate('ui.render')
-  debug($, `streamed call ${tool} ${id} hasText=${place.hasText} isAfterCall=${place.isAfterCall}`)
-}
+// Passes every chunk of a model request on as it comes, and adds the request's
+// output tokens to the running turn once it ends.
+const recordStepUsage: Hook<'turn.step'> = async function* ($, e, next) {
+  const result = yield* next(e)
+  await recordUsage($, e.agentId === undefined, result)
 
-// A piece of a note to the person: visible text, or thinking with text, which
-// Opus 5.5 writes as a note that Claude Code draws marked · summary. Hidden
-// thinking streams blank.
-const isNoteChunk = (chunk: TurnStepChunk) => (chunk.kind === 'text' || chunk.kind === 'thinking') && chunk.text.trim() !== ''
-
-// Holds each text block's pieces and lets it out whole, when the next chunk of
-// another kind arrives or the response ends, so a message appears done at once.
-// On the main loop it records each call as it begins, and first drops the calls
-// an earlier response began whose reply never came.
-const releaseWholeTextBlocks: Hook<'turn.step'> = async function* ($, e, next) {
-  const isMainLoop = e.agentId === undefined
-  const held: HeldText = { index: -1, text: '' }
-  const place: StreamPlace = { hasText: false, isAfterCall: false }
-
-  if (isMainLoop) {
-    await addToRunningTurn($, withoutStreamedCalls)
-  }
-
-  const stream = next(e)
-
-  for (;;) {
-    const step = await stream.next()
-
-    if (step.done) {
-      yield* releaseHeld(held)
-      await recordUsage($, isMainLoop, step.value)
-
-      return step.value
-    }
-
-    const chunk = step.value
-
-    if (isNoteChunk(chunk)) {
-      place.hasText = true
-      place.isAfterCall = false
-    }
-
-    if (chunk.kind === 'text') {
-      if (chunk.index !== held.index) {
-        yield* releaseHeld(held)
-        held.index = chunk.index
-      }
-
-      held.text += chunk.text
-      continue
-    }
-
-    yield* releaseHeld(held)
-
-    if (isMainLoop && chunk.kind === 'tool') {
-      await recordStreamedCall($, chunk.id, chunk.name, { ...place })
-      place.hasText = false
-      place.isAfterCall = true
-    }
-
-    yield chunk
-  }
+  return result
 }
 
 const USER_MESSAGE_ROW = { component: 'UserMessage', surface: TERMINAL } as const
 
 // Records whether the ctrl+o transcript shows. A subagent's finished notice, its
 // message to the main loop, and a message the person sent while a turn ran belong
-// to that turn: they fold with the turn and stay hidden while its summary is open,
-// since the copy under the line shows the message there.
+// to that turn: they fold with the turn and show again while it is open.
 const hideFoldedUserRows: MatchedHook<'ui.render', typeof USER_MESSAGE_ROW> = async ($, e, next) => {
   if (e.props.origin.kind === 'composer' && e.props.isExpanded !== isDetailedView) {
     isDetailedView = e.props.isExpanded
@@ -322,90 +235,33 @@ const hideFoldedUserRows: MatchedHook<'ui.render', typeof USER_MESSAGE_ROW> = as
     return next(e)
   }
 
-  const all = await read($, turns)
-  const turnId = subagentRowTurnId(all, e.props) ?? steeringRowTurnId(all, e.props)
+  const [all, openIds] = await readTurnsAndOpenIds($)
 
-  if (turnId === undefined) {
-    return next(e)
-  }
+  const isFolded = isFoldedSubagentRow(all, openIds, e.props) || isFoldedSteeringRow(all, openIds, e.props)
 
-  return drawHidden($, e)
+  return isFolded ? drawHidden($, e) : next(e)
 }
 
 const TOOL_USE_ROW = { component: 'ToolUse', surface: TERMINAL } as const
 
-// A finished turn's calls fold away. The calls of the running turn between two
-// notes share one row, which shows the call running now and opens on a click to
-// every call. A call that failed or was cut short gets a red line of its own, so
-// a problem never hides in the row; its output is never drawn.
-const drawToolUse = async ($: EngineInterface, e: RowEvent<typeof TOOL_USE_ROW>, next: RowNext<typeof TOOL_USE_ROW>, settings: Settings) => {
-  const all = await read($, turns)
-
-  if (!(await isFoldingNow($))) {
+// A closed turn's calls fold away; any other call draws as Claude Code draws it.
+const drawToolUse: MatchedHook<'ui.render', typeof TOOL_USE_ROW> = async ($, e, next) => {
+  if (!(await isFoldingNow($)) || !isFoldedTool(await readClosedTurns($), e.props.tool_use_id)) {
     return next(e)
   }
 
-  const ui = $.ui.resolve(e)
-  const columns = columnsOf(e)
+  debug($, `fold ToolUse ${e.props.tool} ${e.props.tool_use_id} on ${e.surface}`)
 
-  if (isFoldedTool(all, e.props.tool_use_id)) {
-    debug($, `fold ToolUse ${e.props.tool} ${e.props.tool_use_id} on ${e.surface}`)
-
-    return drawHidden($, e)
-  }
-
-  const call = findCall(all, e.props.tool_use_id)
-
-  if (call?.isStreamed === true) {
-    debug($, `draw ToolUse ${call.tool} ${call.id} while the model writes it`)
-  }
-
-  if (!settings.compactLiveCalls || call === undefined) {
-    return next(e)
-  }
-
-  if (call.state === 'failed' || e.props.isErrored || e.props.isInterrupted) {
-    return drawFailedCall(ui, call, e.props.isInterrupted ? ' · interrupted' : ' · failed', columns)
-  }
-
-  const run = runCalls(all, call)
-
-  if (run[0]?.id !== call.id) {
-    return drawHidden($, e)
-  }
-
-  const isOpen = (await read($, openRunIds)).includes(call.runId)
-
-  return drawRun(ui, { run, isOpen, onToggle: () => toggleRun($, call.runId), columns })
+  return drawHidden($, e)
 }
 
-// The one line stands for the call, so its output draws nothing: the result, an
-// error's text included, and the hint under a running call, such as "ctrl+b to run
-// in background".
-const isCallOutputHidden = async ($: EngineInterface, toolUseId: string, settings: Settings) => {
-  const all = await read($, turns)
+// A call's result, an error's text included, and the hint under a running call,
+// such as "ctrl+b to run in background".
+const CALL_OUTPUT_ROW = { component: ['ToolResult', 'ToolProgress'], surface: TERMINAL } as const
 
-  if (!(await isFoldingNow($))) {
-    return false
-  }
-
-  return isFoldedTool(all, toolUseId) || settings.compactLiveCalls
-}
-
-const TOOL_RESULT_ROW = { component: 'ToolResult', surface: TERMINAL } as const
-
-const hideToolResult = async ($: EngineInterface, e: RowEvent<typeof TOOL_RESULT_ROW>, next: RowNext<typeof TOOL_RESULT_ROW>, settings: Settings) => {
-  if (await isCallOutputHidden($, e.props.tool_use_id, settings)) {
-    return drawHidden($, e)
-  }
-
-  return next(e)
-}
-
-const TOOL_PROGRESS_ROW = { component: 'ToolProgress', surface: TERMINAL } as const
-
-const hideToolProgress = async ($: EngineInterface, e: RowEvent<typeof TOOL_PROGRESS_ROW>, next: RowNext<typeof TOOL_PROGRESS_ROW>, settings: Settings) => {
-  if (await isCallOutputHidden($, e.props.tool_use_id, settings)) {
+// A folded call's output folds with it.
+const hideCallOutput: MatchedHook<'ui.render', typeof CALL_OUTPUT_ROW> = async ($, e, next) => {
+  if ((await isFoldingNow($)) && isFoldedTool(await readClosedTurns($), e.props.tool_use_id)) {
     return drawHidden($, e)
   }
 
@@ -414,50 +270,39 @@ const hideToolProgress = async ($: EngineInterface, e: RowEvent<typeof TOOL_PROG
 
 const TOOL_GROUP_ROW = { component: 'ToolGroup', surface: TERMINAL } as const
 
-// A run of reads and searches folds into one count line; a live run opens into
-// one ToolUse row per call, so each gets its own line. A finished turn's run
-// folds away. A run with a call the plugin cannot place keeps the engine's row.
-const drawToolGroup = async ($: EngineInterface, e: RowEvent<typeof TOOL_GROUP_ROW>, next: RowNext<typeof TOOL_GROUP_ROW>, settings: Settings) => {
-  const all = await read($, turns)
+// A run of reads and searches folds into one count line, which folds away with a
+// closed turn. A run with a call the plugin cannot place keeps the engine's row.
+const drawToolGroup: MatchedHook<'ui.render', typeof TOOL_GROUP_ROW> = async ($, e, next) => {
   const knownIds = e.props.calls.flatMap(call => (call.tool_use_id === undefined ? [] : [call.tool_use_id]))
   const isEveryIdKnown = knownIds.length === e.props.calls.length
-  const isFolded = isEveryIdKnown && knownIds.every(id => isFoldedTool(all, id))
 
   if (!isEveryIdKnown) {
     debug($, `ToolGroup on ${e.surface} has calls without tool_use_id`)
   }
 
-  if (!(await isFoldingNow($)) || e.props.isExpanded) {
+  if (!(await isFoldingNow($)) || e.props.isExpanded || e.props.isActive || !isEveryIdKnown) {
     return next(e)
   }
 
-  if (isFolded && !e.props.isActive) {
-    return drawHidden($, e)
-  }
+  const closed = await readClosedTurns($)
 
-  if (isEveryIdKnown && !isFolded && settings.compactLiveCalls) {
-    return next({ ...e, props: { ...e.props, isExpanded: true } })
-  }
-
-  return next(e)
+  return knownIds.every(id => isFoldedTool(closed, id)) ? drawHidden($, e) : next(e)
 }
 
 const ASSISTANT_MESSAGE_ROW = { component: 'AssistantMessage', surface: TERMINAL } as const
 
-// A finished turn's notes fold away. Its answer draws under the Worked for line and
-// the summary, and while the summary is open, under the copy of the turn's work.
+// A closed turn's notes fold away. A finished turn's answer draws under the Worked
+// for line and the summary.
 const drawAnswer = async ($: EngineInterface, e: RowEvent<typeof ASSISTANT_MESSAGE_ROW>, next: RowNext<typeof ASSISTANT_MESSAGE_ROW>, settings: Settings) => {
-  const all = await read($, turns)
-
   // The ctrl+o transcript draws every row as the engine does.
   if (isDetailedView) {
     return next(e)
   }
 
-  const isFoldingOn = await read($, isFolding)
+  const [isFoldingOn, [all, openIds]] = await Promise.all([read($, isFolding), readTurnsAndOpenIds($)])
   const ui = $.ui.resolve(e)
 
-  if (isFoldingOn && isFoldedText(all, e.props.text)) {
+  if (isFoldingOn && isFoldedText(all, openIds, e.props.text)) {
     return drawHidden($, e)
   }
 
@@ -468,34 +313,20 @@ const drawAnswer = async ($: EngineInterface, e: RowEvent<typeof ASSISTANT_MESSA
     return next(e)
   }
 
-  // The rows above the line stay folded while its summary is open.
-  const isOpen = (await read($, openTurnIds)).includes(turnId)
-  const columns = columnsOf(e)
+  const isOpen = openIds.includes(turnId)
   const summary = drawAnswerLine(ui, {
     lead: describeLead(turn),
     endTime: turn.endedAt === undefined ? undefined : describeEndTime(turn.endedAt, await $.clock.now()),
     rows: summaryGroups(turn, settings),
     hasWork: isFoldingOn && hasTurnWork(turn),
     isOpen,
-    onToggle: () => toggleSummary($, turnId),
-    columns,
+    onToggle: () => toggleTurn($, turnId),
+    columns: columnsOf(e),
   })
-
-  // Open, the turn's work draws under the tree, the way it looked while it ran.
-  // With folding off its rows still show above, so there is nothing to copy.
-  const copy = isOpen && isFoldingOn
-    ? drawTurnCopy(ui, {
-        turn,
-        openRunIds: await read($, openRunIds),
-        onToggleRun: runId => toggleRun($, runId),
-        columns,
-      })
-    : null
 
   return (
     <ui.Box flexDirection="column" marginTop={1}>
       {summary}
-      {copy}
       {await next(e)}
     </ui.Box>
   )
@@ -522,25 +353,13 @@ export const register: Register = (on, options) => {
   on('turn.start', recordTurnStart)
   on('tool.call', trackToolCall)
   on('session.append', RESPONSE_DOOR, recordReply)
-
-  // A prompt row ends the run before it, so the next call opens a new row below
-  // the prompt instead of joining the one above.
-  on('session.append', PROMPT_DOOR, async ($, e, next) => {
-    if (e.agentId === undefined) {
-      await endRunningRow($)
-    }
-
-    return next(e)
-  })
-  on('prompt.submit', endRowForMidTurnMessage)
-
+  on('prompt.submit', recordSteeringMessage)
   on('turn.complete', recordTurnComplete)
-  on('turn.step', releaseWholeTextBlocks)
+  on('turn.step', recordStepUsage)
   on('ui.render', USER_MESSAGE_ROW, hideFoldedUserRows)
-  on('ui.render', TOOL_USE_ROW, ($, e, next) => drawToolUse($, e, next, settings))
-  on('ui.render', TOOL_RESULT_ROW, ($, e, next) => hideToolResult($, e, next, settings))
-  on('ui.render', TOOL_PROGRESS_ROW, ($, e, next) => hideToolProgress($, e, next, settings))
-  on('ui.render', TOOL_GROUP_ROW, ($, e, next) => drawToolGroup($, e, next, settings))
+  on('ui.render', TOOL_USE_ROW, drawToolUse)
+  on('ui.render', CALL_OUTPUT_ROW, hideCallOutput)
+  on('ui.render', TOOL_GROUP_ROW, drawToolGroup)
   on('ui.render', ASSISTANT_MESSAGE_ROW, ($, e, next) => drawAnswer($, e, next, settings))
   on('ui.render', TURN_DURATION_ROW, hideTurnDuration)
 }

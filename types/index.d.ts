@@ -1,28 +1,7 @@
-/** One main-loop tool call, as the live view draws it. */
-export type LiveCall = {
-  id: string
-  tool: string
-  /** What the call works on, as one short line; empty when the input names nothing. */
-  target: string
-  /** The `id` of the first call of the run this call belongs to: the calls between two notes. */
-  runId: string
-  /** True when a text block of the turn came before the run, so the run sits under a note. */
-  isNoted: boolean
-  /** How many of the turn's text blocks were stored before the call, so an open turn's copy draws its run under the right note. */
-  textsBefore: number
-  state: 'queued' | 'running' | 'done' | 'failed'
-  /** True while the model is still writing the call and no stored reply holds it yet. */
-  isStreamed?: boolean
-}
-
-/** A message the person sent while the turn ran, and where in the turn it came. */
+/** A message the person sent while the turn ran. */
 export type SteeringMessage = {
   /** The message as it entered, trimmed, so its row can be found by its text. */
   text: string
-  /** How many of the turn's calls the model had asked for when it was sent. */
-  callsBefore: number
-  /** How many of the turn's text blocks were stored when it was sent. */
-  textsBefore: number
 }
 
 export type Turn = {
@@ -44,10 +23,6 @@ export type Turn = {
   outputTokens: number
   /** The model the turn's main loop last answered with. */
   model?: string
-  /** Every main-loop call of the turn's replies, in the order the model made them. */
-  calls: LiveCall[]
-  /** True when the last block of the turn's replies was text, or the person sent a message after it, so the next call starts a new run. */
-  isAfterText: boolean
   /** Text blocks of the turn's replies, trimmed, in the order stored. */
   texts: string[]
   /** Messages the person sent while the turn ran, in order; they fold with the turn. Absent on a turn stored by an older version. */
@@ -70,10 +45,8 @@ declare module 'claude-code' {
       turns: Turns
       runningTurnId: string | null
       isFolding: boolean
-      /** Turns whose summary is open, by turn id. */
+      /** Turns whose line is open, its summary and its rows above the line shown, by turn id. */
       openTurnIds: string[]
-      /** Runs of calls the person opened to every call, by run id. */
-      openRunIds: string[]
     }
   }
 }
