@@ -4,7 +4,7 @@ import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, Reso
 import type { Turn } from '../types'
 import { describeEndTime, describeLead, readSettings, type Settings, summaryGroups } from './summary'
 import { answeredTurnId, agentOwnerId, closedTurns, isFoldedSteeringRow, isFoldedSubagentRow, isFoldedText, isFoldedTool, PERSON_ORIGINS } from './turn-queries'
-import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks } from './turn-record'
+import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks, withTurnStarted } from './turn-record'
 import { DEFAULT_COLUMNS, drawAnswerLine, hasTurnWork } from './turn-view'
 
 const turns = atom({ plugin: 'tidy-turns', key: 'turns' } as const, {})
@@ -82,6 +82,12 @@ const readClosedTurns = async ($: EngineInterface) => {
 // drawing may not write $.state) and redraws the rows that read it.
 let isDetailedView = false
 
+// True once the person stops the running turn with Esc or Ctrl+C. Send now stops
+// a turn with no Stop, so a message sent after a Stop starts new work instead of
+// carrying the stopped turn on. Set before any await: the engine raises the Stop
+// before the stopped turn ends, and does not wait for its hooks.
+let isStopHeard = false
+
 const isFoldingNow = async ($: EngineInterface) => !isDetailedView && (await read($, isFolding))
 
 // Adds a model request's output tokens to the running turn, and the main loop's
@@ -126,8 +132,9 @@ const recordTurnStart: Hook<'turn.start'> = async ($, e, next) => {
     return next(e)
   }
 
+  isStopHeard = false
   await update($, runningTurnId, () => e.turnId)
-  await update($, turns, all => ({ ...all, [e.turnId]: EMPTY_TURN }))
+  await update($, turns, all => withTurnStarted(all, e.turnId, e.text))
   debug($, `turn.start ${e.turnId}`)
 
   return next(e)
@@ -140,6 +147,12 @@ const trackToolCall: Hook<'tool.call'> = async ($, e, next) => {
   $.ui.invalidate('ui.render')
 
   return result
+}
+
+const noteStop: Hook<'session.stop'> = ($, e, next) => {
+  isStopHeard = isStopHeard || e.isTurnRunning
+
+  return next(e)
 }
 
 const RESPONSE_DOOR = { door: 'response' } as const
@@ -195,10 +208,26 @@ const recordSubagentAnswer = async ($: EngineInterface, agentId: string, answer:
 }
 
 const finishRunningTurn = async ($: EngineInterface, e: TurnCompleteInput) => {
+  // A turn send now stopped can end after the turn that carries it on started,
+  // which took its record.
+  if ((await read($, turns))[e.turnId] === undefined) {
+    debug($, `turn.complete ${e.turnId} carried on by a later turn`)
+
+    return
+  }
+
   const verb = pickVerb()
+  const isStoppedByPerson = isStopHeard
   // turn.complete carries no time, so the end is when the hook sees it.
   const endedAt = await $.clock.now()
-  await changeTurn($, e.turnId, turn => ({ ...turn, durationMs: e.durationMs, verb, endReason: e.reason, endedAt }))
+  await changeTurn($, e.turnId, turn => ({
+    ...turn,
+    durationMs: (turn.earlierDurationMs ?? 0) + e.durationMs,
+    verb,
+    endReason: e.reason,
+    endedAt,
+    isStoppedByPerson,
+  }))
   await update($, runningTurnId, () => null)
 
   const turn = (await read($, turns))[e.turnId]
@@ -354,6 +383,7 @@ export const register: Register = (on, options) => {
   on('tool.call', trackToolCall)
   on('session.append', RESPONSE_DOOR, recordReply)
   on('prompt.submit', recordSteeringMessage)
+  on('session.stop', noteStop)
   on('turn.complete', recordTurnComplete)
   on('turn.step', recordStepUsage)
   on('ui.render', USER_MESSAGE_ROW, hideFoldedUserRows)

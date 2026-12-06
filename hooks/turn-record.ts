@@ -2,9 +2,52 @@
 // register.tsx read and write the record, and these say what changes.
 import type { ToolCallInput, ToolCallResult } from 'claude-code'
 
-import type { Turn } from '../types'
+import type { Turn, Turns } from '../types'
 
 export const EMPTY_TURN: Turn = { toolIds: [], toolNames: [], failedCount: 0, files: [], agentIds: [], spawnedAgentIds: [], agentAnswers: [], outputTokens: 0, texts: [] }
+
+// The turns once a main-loop turn starts with `prompt`. A message typed while the
+// turn before ran was kept as one of its steering messages at Enter. When that
+// message starts this turn instead, how the turn before ended says what it is:
+// - Send now stopped the turn before and sent its prompt and work on with the
+//   message, so this turn carries it on. The record moves to this turn's id, with
+//   the message still a steering message and the time already spent kept.
+// - After Esc, or once the turn before answered, the message is new work: this
+//   turn's prompt, whose row stays, so the turn before gives it back.
+export const withTurnStarted = (all: Turns, turnId: string, prompt: string): Turns => {
+  const lastEntry = Object.entries(all).at(-1)
+
+  if (lastEntry === undefined) {
+    return { ...all, [turnId]: EMPTY_TURN }
+  }
+
+  const [lastTurnId, lastTurn] = lastEntry
+  const messages = lastTurn.steeringMessages ?? []
+  const promptIndex = messages.findLastIndex(message => message.text === prompt.trim())
+
+  if (promptIndex === -1) {
+    return { ...all, [turnId]: EMPTY_TURN }
+  }
+
+  if (isSentNow(lastTurn)) {
+    const { [lastTurnId]: _stopped, ...others } = all
+
+    return { ...others, [turnId]: carriedOn(lastTurn) }
+  }
+
+  return { ...all, [lastTurnId]: { ...lastTurn, steeringMessages: messages.toSpliced(promptIndex, 1) }, [turnId]: EMPTY_TURN }
+}
+
+// Send now stops a turn without a Stop from the person. The turn may not have
+// ended yet: the engine does not say whether its end or the next start comes first.
+const isSentNow = (turn: Turn) => turn.isStoppedByPerson !== true && (turn.endReason === undefined || turn.endReason === 'aborted')
+
+// The stopped turn's work as the start of the turn that carries it on.
+const carriedOn = (stopped: Turn): Turn => {
+  const { durationMs, verb: _verb, endedAt: _endedAt, endReason: _endReason, ...work } = stopped
+
+  return { ...work, earlierDurationMs: (work.earlierDurationMs ?? 0) + (durationMs ?? 0) }
+}
 
 export const addOnce = (list: string[], item: string) => (list.includes(item) ? list : [...list, item])
 

@@ -38,6 +38,8 @@ While the turn is open, the line is bright and its star and tree are orange. Whi
 - While a turn runs, the plugin changes nothing. Claude Code draws every row, with its colored `⏺`, output, and diffs.
 - The `✻ Verb for 7s` line moves above the answer and replaces Claude Code's own line under it.
 - A message you send while a turn runs folds away with the turn, so the folded turn never shows it above work that came before it. The line counts those messages, such as `✻ Baked for 28s · 1 steering message`.
+- When you send a message now (ctrl+enter), Claude Code stops the turn and starts a new one that picks up the stopped turn's work. The plugin treats the two as one turn. The stopped turn's work and your message stay on screen until the new turn finishes. Then they fold away together under one line, whose time covers both and whose count includes your message.
+- A message that you send again after Esc, or that waited in the queue until the turn answered, starts new work. It stays on screen as the next turn's prompt.
 - The right end of that line shows when the answer finished, in your computer's local time, such as `2:41 PM`. A turn from an earlier day adds the date, such as `Nov 17 2:41 PM`, and a turn from an earlier year adds the year too. When the terminal is too narrow for the time, the line leaves the time out and never wraps.
 
 The desktop app draws turns its own way, so the plugin folds nothing there.
@@ -45,7 +47,7 @@ The desktop app draws turns its own way, so the plugin folds nothing there.
 ## Known limitations
 
 - The advisor's `Advising using …` row stays above a finished turn's line while the other rows fold away. Claude Code draws that row without a `ui.render` event, so no plugin can hide it. The plugin still records the call and counts it with the turn's other calls. Hiding the row needs Claude Code to raise a `ToolUse` render event for calls the API runs itself, and that change is waiting on Anthropic.
-- Claude Code's rows carry no turn id, so the plugin finds a note's, a subagent message's, or your message's turn by its text. Rows with the same text fold and open together. If a closed turn holds the same text as the turn you open, that row shows too. If you later send a prompt with exactly the same text as a message you sent during an earlier turn, such as `continue`, that prompt's row folds away too.
+- Claude Code's rows carry no turn id, so the plugin finds a note's, a subagent message's, or your message's turn by its text. Rows with the same text fold and open together. If a closed turn holds the same text as the turn you open, that row shows too. If you later send a prompt with exactly the same text as a message you sent during an earlier turn, such as `continue`, that prompt's row folds away too. There is one exception. If the turn right after a turn starts with the text of a message delivered during that turn, the plugin takes the message for that new turn's prompt. If send now or a plugin stopped that earlier turn, the plugin folds the two turns into one.
 
 ## What it hooks
 
@@ -55,9 +57,10 @@ The plugin is one hooks module, `hooks/register.tsx`. It records each turn with 
 | --- | --- |
 | `session.start` | Registers the `/tidy-turns` command. |
 | `command.run` for `/tidy-turns` | Turns folding on or off for the session. |
-| `turn.start`, `turn.complete` | Starts a turn's record, then saves its duration, verb, and how it ended. |
+| `turn.start`, `turn.complete` | Starts a turn's record, then saves its duration, verb, and how it ended. When a message you sent during the last turn starts the new turn, `turn.start` either carries the last turn on, after send now, or gives the message back as the new turn's prompt. |
 | `tool.call` | Counts the turn's tool calls by tool name, and notes which failed and which files an edit changed. It passes every call on unchanged and never makes a call of its own. |
 | `session.append` for responses | Records the text of each reply, so the plugin can tell working notes from the final answer. Counts each call the API runs itself, such as the advisor, which raises no `tool.call`. |
+| `session.stop` | Notes that you stopped the running turn with Esc or Ctrl+C, so a message you send after it starts new work. |
 | `prompt.submit` | Records each message you send while a turn runs, so it folds with the turn. The plugin reads that message here, not from its attachment row: on a Team or Enterprise login Claude Code passes user plugins by on attachment rows, and says so each time. |
 | `turn.step` | Adds each model request's output token count, and records the model name. It passes every chunk on unchanged. |
 | `ui.render` | Folds a finished turn's rows in the terminal, and draws them as Claude Code does while the turn is open. Draws the `✻ Verb for 7s` line and the summary above the answer. |

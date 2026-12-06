@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine, Mounted, Plugin } from 'claude-code/testing'
 
-import { appendModelReply, appendText, completeSubagent, deliverMidTurnMessage, finishTurn, isHidden, mountAnswer, mountPrompt, runTurn, startSubagent, stubEngine, submitMidTurn, toolRow } from './test-kit'
+import { appendModelReply, appendText, completeSubagent, deliverMidTurnMessage, finishTurn, isHidden, mountAnswer, mountPrompt, mountTool, runTurn, startSubagent, stubEngine, submitMidTurn, toolRow } from './test-kit'
 
 // Every summary item off, so the line has no summary rows.
 const NO_ITEMS = {
@@ -395,6 +395,85 @@ describe('a message the person sent while the turn ran', () => {
     expect(lead?.text).toMatch(/^\S+ for 4s · 1 steering message$/)
     expect(isHidden(await (await mountUserRow($, 'be brief')).drawn())).toBe(true)
     expect(isHidden(await (await mountUserRow($, '/compact')).drawn())).toBe(false)
+  })
+
+  // A turn with a note and a call that the person steers with one message, raised
+  // at Enter, before the turn ends as `ending` says.
+  const runStoppedTurn = async ($: Engine, on: On, ending: { reason: 'aborted' | 'answer'; isStoppedByPerson: boolean }) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    on('session.stop', (_$, e) => ({ isTurnRunning: e.isTurnRunning }))
+    await $.turn.start({ text: 'look around', turnId: 's' })
+    await appendModelReply($, 's-1', [{ type: 'text', text: 'Looking (s).' }, call('a')])
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'a' })
+    await submitMidTurn($, 's', 'also check the tests')
+    if (ending.isStoppedByPerson) {
+      await $.session.stop({ isTurnRunning: true })
+    }
+    await $.turn.complete({ answer: 'Looking (s).', durationMs: 1000, isAborted: ending.reason === 'aborted', turnId: 's', reason: ending.reason })
+  }
+
+  const finishTurnT = async ($: Engine) => {
+    await appendText($, 't-1', 'Tests pass (t).')
+    await $.turn.complete({ answer: 'Tests pass (t).', durationMs: 4200, isAborted: false, turnId: 't', reason: 'answer' })
+  }
+
+  // Send now stops the turn and starts one whose prompt is the message, the stopped
+  // turn's prompt and work sent with it: the new turn carries on that work.
+  test('sent now carries the stopped turn on: its work and the message show while the new turn runs, then fold under one line that counts it', async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: false })
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    const message = await mountUserRow($, 'also check the tests')
+    const callRow = await mountTool($, 'a')
+
+    expect(isHidden(await message.drawn())).toBe(false)
+    expect(isHidden(await callRow.drawn())).toBe(false)
+
+    await finishTurnT($)
+    const lead = await (await mountAnswer($, 'Tests pass (t).')).find({ key: 'tidy-turns:lead' })
+
+    expect(isHidden(await message.drawn())).toBe(true)
+    expect(isHidden(await callRow.drawn())).toBe(true)
+    expect(lead?.text).toMatch(/^\S+ for 5s · 1 steering message$/)
+  })
+
+  // The engine says nothing of which comes first, the stopped turn's end or the next start.
+  test('sent now carries the stopped turn on when its end comes after the new turn starts', async ($, on) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    await $.turn.start({ text: 'look around', turnId: 's' })
+    await appendText($, 's-1', 'Looking (s).')
+    await submitMidTurn($, 's', 'also check the tests')
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await $.turn.complete({ answer: 'Looking (s).', durationMs: 1000, isAborted: true, turnId: 's', reason: 'aborted' })
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'b', command: 'b' })
+    await finishTurnT($)
+    const lead = await (await mountAnswer($, 'Tests pass (t).')).find({ key: 'tidy-turns:lead' })
+
+    expect(isHidden(await (await mountTool($, 'b')).drawn())).toBe(true)
+    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(true)
+    expect(lead?.text).toMatch(/^\S+ for 4s · 1 steering message$/)
+  })
+
+  // After Esc, Claude Code puts a queued message back in the prompt box to send again.
+  test("sent again after Esc starts new work: it stays as that turn's prompt, and the stopped turn keeps its own line", async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: true })
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await finishTurnT($)
+    const stoppedLead = await (await mountAnswer($, 'Looking (s).')).find({ key: 'tidy-turns:lead' })
+
+    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(false)
+    expect(stoppedLead?.text).toMatch(/^\S+ for 1s$/)
+  })
+
+  test("left in the queue when the turn answers starts new work: it stays as that turn's prompt", async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'answer', isStoppedByPerson: false })
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await finishTurnT($)
+    const earlierLead = await (await mountAnswer($, 'Looking (s).')).find({ key: 'tidy-turns:lead' })
+
+    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(false)
+    expect(earlierLead?.text).toMatch(/^\S+ for 1s$/)
   })
 
   test('leaves the line as it was on a turn with no message', async ($, on) => {
