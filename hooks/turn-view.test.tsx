@@ -479,6 +479,32 @@ describe('a message the person sent while the turn ran', () => {
     expect(lead?.text).toMatch(/^\S+ for 7s · 2 steering messages$/)
   })
 
+  test('sent now twice counts the time of a stopped turn that ends after the next turn starts', async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: false })
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await submitMidTurn($, 't', 'and the docs')
+    await $.turn.start({ text: 'and the docs', turnId: 'u' })
+    await $.turn.complete({ answer: '', durationMs: 2000, isAborted: true, turnId: 't', reason: 'aborted' })
+    await appendText($, 'u-1', 'Docs too (u).')
+    await $.turn.complete({ answer: 'Docs too (u).', durationMs: 4200, isAborted: false, turnId: 'u', reason: 'answer' })
+    const lead = await (await mountAnswer($, 'Docs too (u).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 7s · 2 steering messages$/)
+  })
+
+  test('sent now adds the time of a stopped turn that ends after the turn carrying it on has finished', async ($, on) => {
+    stubEngine(on)
+    on('prompt.submit', (_$, e) => ({ text: e.text }))
+    await $.turn.start({ text: 'look around', turnId: 's' })
+    await submitMidTurn($, 's', 'also check the tests')
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await finishTurnT($)
+    await $.turn.complete({ answer: '', durationMs: 1000, isAborted: true, turnId: 's', reason: 'aborted' })
+    const lead = await (await mountAnswer($, 'Tests pass (t).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 5s · 1 steering message$/)
+  })
+
   test('sent now carries its turn on though Esc stopped an earlier turn', async ($, on) => {
     await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: true })
     await $.turn.start({ text: 'next task', turnId: 't' })
