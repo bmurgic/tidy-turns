@@ -4,7 +4,7 @@ import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, Reso
 import type { Turn } from '../types'
 import { describeEndTime, describeLead, readSettings, type Settings, summaryGroups } from './summary'
 import { answeredTurnId, agentOwnerId, closedTurns, isFoldedSteeringRow, isFoldedSubagentRow, isFoldedText, isFoldedTool, PERSON_ORIGINS } from './turn-queries'
-import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks, withTurnStarted } from './turn-record'
+import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks, withTurnEnded, withTurnStarted } from './turn-record'
 import { DEFAULT_COLUMNS, drawAnswerLine, hasTurnWork } from './turn-view'
 
 const turns = atom({ plugin: 'tidy-turns', key: 'turns' } as const, {})
@@ -208,27 +208,13 @@ const recordSubagentAnswer = async ($: EngineInterface, agentId: string, answer:
 }
 
 const finishRunningTurn = async ($: EngineInterface, e: TurnCompleteInput) => {
-  // A turn send now stopped can end after the turn that carries it on started,
-  // which took its record.
-  if ((await read($, turns))[e.turnId] === undefined) {
-    debug($, `turn.complete ${e.turnId} carried on by a later turn`)
-
-    return
-  }
-
-  const verb = pickVerb()
-  const isStoppedByPerson = isStopHeard
+  const ending = { turnId: e.turnId, durationMs: e.durationMs, reason: e.reason, verb: pickVerb(), isStoppedByPerson: isStopHeard }
   // turn.complete carries no time, so the end is when the hook sees it.
   const endedAt = await $.clock.now()
-  await changeTurn($, e.turnId, turn => ({
-    ...turn,
-    durationMs: (turn.earlierDurationMs ?? 0) + e.durationMs,
-    verb,
-    endReason: e.reason,
-    endedAt,
-    isStoppedByPerson,
-  }))
-  await update($, runningTurnId, () => null)
+  // Each write decides inside its update, so a turn.start that lands between them
+  // is never undone: a turn send now stopped can end after the next one started.
+  await update($, turns, all => withTurnEnded(all, { ...ending, endedAt }))
+  await update($, runningTurnId, turnId => (turnId === e.turnId ? null : turnId))
 
   const turn = (await read($, turns))[e.turnId]
   const lastText = turn?.texts.at(-1) ?? ''

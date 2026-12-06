@@ -32,7 +32,7 @@ export const withTurnStarted = (all: Turns, turnId: string, prompt: string): Tur
   if (isSentNow(lastTurn)) {
     const { [lastTurnId]: _stopped, ...others } = all
 
-    return { ...others, [turnId]: carriedOn(lastTurn) }
+    return { ...others, [turnId]: carriedOn(lastTurnId, lastTurn) }
   }
 
   return { ...all, [lastTurnId]: { ...lastTurn, steeringMessages: messages.toSpliced(promptIndex, 1) }, [turnId]: EMPTY_TURN }
@@ -42,12 +42,57 @@ export const withTurnStarted = (all: Turns, turnId: string, prompt: string): Tur
 // ended yet: the engine does not say whether its end or the next start comes first.
 const isSentNow = (turn: Turn) => turn.isStoppedByPerson !== true && (turn.endReason === undefined || turn.endReason === 'aborted')
 
-// The stopped turn's work as the start of the turn that carries it on.
-const carriedOn = (stopped: Turn): Turn => {
+// The stopped turn's work as the start of the turn that carries it on. A stopped
+// turn that has ended has its whole time in durationMs, its own earlier time
+// included; one that has not adds its time once it ends (withTurnEnded).
+const carriedOn = (stoppedId: string, stopped: Turn): Turn => {
   const { durationMs, verb: _verb, endedAt: _endedAt, endReason: _endReason, ...work } = stopped
 
-  return { ...work, earlierDurationMs: (work.earlierDurationMs ?? 0) + (durationMs ?? 0) }
+  return { ...work, earlierDurationMs: durationMs ?? work.earlierDurationMs ?? 0, carriedTurnIds: [...(work.carriedTurnIds ?? []), stoppedId] }
 }
+
+export type TurnEnding = {
+  turnId: string
+  durationMs: number
+  reason: NonNullable<Turn['endReason']>
+  verb: string
+  endedAt: number
+  isStoppedByPerson: boolean
+}
+
+// The turns once a main-loop turn ends. A turn that send now stopped can end
+// after the turn that carries it on started and took its record: its time then
+// goes to that turn.
+export const withTurnEnded = (all: Turns, ending: TurnEnding): Turns => {
+  const carrierEntry = Object.entries(all).find(([, turn]) => (turn.carriedTurnIds ?? []).includes(ending.turnId))
+
+  if (all[ending.turnId] === undefined && carrierEntry !== undefined) {
+    const [carrierId, carrier] = carrierEntry
+
+    return { ...all, [carrierId]: withLateTime(carrier, ending.durationMs) }
+  }
+
+  const turn = all[ending.turnId] ?? EMPTY_TURN
+
+  return {
+    ...all,
+    [ending.turnId]: {
+      ...turn,
+      durationMs: (turn.earlierDurationMs ?? 0) + ending.durationMs,
+      verb: ending.verb,
+      endReason: ending.reason,
+      endedAt: ending.endedAt,
+      isStoppedByPerson: ending.isStoppedByPerson,
+    },
+  }
+}
+
+// A carrying turn that has ended shows the late time in its durationMs too.
+const withLateTime = (carrier: Turn, lateMs: number): Turn => ({
+  ...carrier,
+  earlierDurationMs: (carrier.earlierDurationMs ?? 0) + lateMs,
+  ...(carrier.durationMs === undefined ? {} : { durationMs: carrier.durationMs + lateMs }),
+})
 
 export const addOnce = (list: string[], item: string) => (list.includes(item) ? list : [...list, item])
 

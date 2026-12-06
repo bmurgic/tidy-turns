@@ -452,7 +452,7 @@ describe('a message the person sent while the turn ran', () => {
 
     expect(isHidden(await (await mountTool($, 'b')).drawn())).toBe(true)
     expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(true)
-    expect(lead?.text).toMatch(/^\S+ for 4s · 1 steering message$/)
+    expect(lead?.text).toMatch(/^\S+ for 5s · 1 steering message$/)
   })
 
   // After Esc, Claude Code puts a queued message back in the prompt box to send again.
@@ -464,6 +464,32 @@ describe('a message the person sent while the turn ran', () => {
 
     expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(false)
     expect(stoppedLead?.text).toMatch(/^\S+ for 1s$/)
+  })
+
+  test('sent now twice carries both stopped turns on, counting the time of each once', async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: false })
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await submitMidTurn($, 't', 'and the docs')
+    await $.turn.complete({ answer: '', durationMs: 2000, isAborted: true, turnId: 't', reason: 'aborted' })
+    await $.turn.start({ text: 'and the docs', turnId: 'u' })
+    await appendText($, 'u-1', 'Docs too (u).')
+    await $.turn.complete({ answer: 'Docs too (u).', durationMs: 4200, isAborted: false, turnId: 'u', reason: 'answer' })
+    const lead = await (await mountAnswer($, 'Docs too (u).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 7s · 2 steering messages$/)
+  })
+
+  test('sent now carries its turn on though Esc stopped an earlier turn', async ($, on) => {
+    await runStoppedTurn($, on, { reason: 'aborted', isStoppedByPerson: true })
+    await $.turn.start({ text: 'next task', turnId: 't' })
+    await submitMidTurn($, 't', 'and the docs')
+    await $.turn.complete({ answer: '', durationMs: 2000, isAborted: true, turnId: 't', reason: 'aborted' })
+    await $.turn.start({ text: 'and the docs', turnId: 'u' })
+    await appendText($, 'u-1', 'Docs too (u).')
+    await $.turn.complete({ answer: 'Docs too (u).', durationMs: 4200, isAborted: false, turnId: 'u', reason: 'answer' })
+    const lead = await (await mountAnswer($, 'Docs too (u).')).find({ key: 'tidy-turns:lead' })
+
+    expect(lead?.text).toMatch(/^\S+ for 6s · 1 steering message$/)
   })
 
   test("left in the queue when the turn answers starts new work: it stays as that turn's prompt", async ($, on) => {
