@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Turn } from '../types'
-import { EMPTY_TURN, withTurnChanged } from './turn-record'
+import { EMPTY_TURN, withTurnChanged, withTurnEnded } from './turn-record'
 
 const withAnswer = (turn: Turn): Turn => ({ ...turn, agentAnswers: [...turn.agentAnswers, 'Found 3 callers.'] })
 
@@ -28,5 +28,17 @@ describe('a change to a stored turn', () => {
     const changed = withTurnChanged({ earlier: EARLIER }, 'new', withAnswer)
 
     expect(changed).toEqual({ earlier: EARLIER, new: { ...EMPTY_TURN, agentAnswers: ['Found 3 callers.'] } })
+  })
+})
+
+describe('the end of a stored turn', () => {
+  // The next turn.start stores the Stop and clears the flag the late end reads.
+  test('keeps a Stop the next turn.start stored on a turn that ends after it', () => {
+    const stopped: Turn = { ...EMPTY_TURN, isStoppedByPerson: true }
+    const ending = { turnId: 'stopped', durationMs: 1000, reason: 'aborted', verb: 'Worked', endedAt: 5000, isStoppedByPerson: false } as const
+
+    const ended = withTurnEnded({ stopped, next: EMPTY_TURN }, ending)
+
+    expect(ended.stopped?.isStoppedByPerson).toBe(true)
   })
 })

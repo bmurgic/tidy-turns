@@ -14,19 +14,22 @@ export const EMPTY_TURN: Turn = { toolIds: [], toolNames: [], failedCount: 0, fi
 //   the message still a steering message and the time already spent kept.
 // - After Esc, or once the turn before answered, the message is new work: this
 //   turn's prompt, whose row stays, so the turn before gives it back.
-export const withTurnStarted = (all: Turns, turnId: string, prompt: string): Turns => {
+// `isStopHeard` says the person stopped the turn before with Esc or Ctrl+C. That
+// turn may not have ended yet, so the Stop is stored on its record here.
+export const withTurnStarted = (all: Turns, turnId: string, prompt: string, { isStopHeard }: { isStopHeard: boolean }): Turns => {
   const lastEntry = Object.entries(all).at(-1)
 
   if (lastEntry === undefined) {
     return { ...all, [turnId]: EMPTY_TURN }
   }
 
-  const [lastTurnId, lastTurn] = lastEntry
+  const [lastTurnId, lastTurnAsStored] = lastEntry
+  const lastTurn = isStopHeard ? { ...lastTurnAsStored, isStoppedByPerson: true } : lastTurnAsStored
   const messages = lastTurn.steeringMessages ?? []
   const promptIndex = messages.findLastIndex(message => message.text === prompt.trim())
 
   if (promptIndex === -1) {
-    return { ...all, [turnId]: EMPTY_TURN }
+    return { ...all, [lastTurnId]: lastTurn, [turnId]: EMPTY_TURN }
   }
 
   if (isSentNow(lastTurn)) {
@@ -40,6 +43,7 @@ export const withTurnStarted = (all: Turns, turnId: string, prompt: string): Tur
 
 // Send now stops a turn without a Stop from the person. The turn may not have
 // ended yet: the engine does not say whether its end or the next start comes first.
+// A Stop is on the record either way: its end stores it, or the next start does.
 const isSentNow = (turn: Turn) => turn.isStoppedByPerson !== true && (turn.endReason === undefined || turn.endReason === 'aborted')
 
 // The stopped turn's work as the start of the turn that carries it on. A stopped
@@ -82,7 +86,8 @@ export const withTurnEnded = (all: Turns, ending: TurnEnding): Turns => {
       verb: ending.verb,
       endReason: ending.reason,
       endedAt: ending.endedAt,
-      isStoppedByPerson: ending.isStoppedByPerson,
+      // The next turn.start may have stored the Stop and cleared what `ending` read.
+      isStoppedByPerson: turn.isStoppedByPerson === true || ending.isStoppedByPerson,
     },
   }
 }

@@ -33,7 +33,7 @@ export type Turn = {
   earlierDurationMs?: number
   /** Turns that send now stopped and this turn carries on, by turn id, so a stopped turn that ends late adds its time here. Absent on a turn that carries none on. */
   carriedTurnIds?: string[]
-  /** True on a turn the person stopped with Esc or Ctrl+C, set by `turn.complete`. A message sent after it starts new work. */
+  /** True on a turn the person stopped with Esc or Ctrl+C, set by `turn.complete` or by the next `turn.start`, whichever comes first. A message sent after it starts new work. */
   isStoppedByPerson?: boolean
   /** The past-tense verb its Worked for line uses, picked by `turn.complete`. */
   verb?: string

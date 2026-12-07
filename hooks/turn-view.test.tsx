@@ -398,8 +398,8 @@ describe('a message the person sent while the turn ran', () => {
   })
 
   // A turn with a note and a call that the person steers with one message, raised
-  // at Enter, before the turn ends as `ending` says.
-  const runStoppedTurn = async ($: Engine, on: On, ending: { reason: 'aborted' | 'answer'; isStoppedByPerson: boolean }) => {
+  // at Enter, then stops with Esc when `isStoppedByPerson` is set.
+  const steerTurnS = async ($: Engine, on: On, isStoppedByPerson: boolean) => {
     stubEngine(on)
     on('prompt.submit', (_$, e) => ({ text: e.text }))
     on('session.stop', (_$, e) => ({ isTurnRunning: e.isTurnRunning }))
@@ -407,10 +407,18 @@ describe('a message the person sent while the turn ran', () => {
     await appendModelReply($, 's-1', [{ type: 'text', text: 'Looking (s).' }, call('a')])
     await $.tool.call({ tool: 'Bash', tool_use_id: 'a', command: 'a' })
     await submitMidTurn($, 's', 'also check the tests')
-    if (ending.isStoppedByPerson) {
+    if (isStoppedByPerson) {
       await $.session.stop({ isTurnRunning: true })
     }
-    await $.turn.complete({ answer: 'Looking (s).', durationMs: 1000, isAborted: ending.reason === 'aborted', turnId: 's', reason: ending.reason })
+  }
+
+  const endTurnS = ($: Engine, reason: 'aborted' | 'answer') =>
+    $.turn.complete({ answer: 'Looking (s).', durationMs: 1000, isAborted: reason === 'aborted', turnId: 's', reason })
+
+  // The steered turn, ended as `ending` says.
+  const runStoppedTurn = async ($: Engine, on: On, ending: { reason: 'aborted' | 'answer'; isStoppedByPerson: boolean }) => {
+    await steerTurnS($, on, ending.isStoppedByPerson)
+    await endTurnS($, ending.reason)
   }
 
   const finishTurnT = async ($: Engine) => {
@@ -464,6 +472,21 @@ describe('a message the person sent while the turn ran', () => {
 
     expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(false)
     expect(stoppedLead?.text).toMatch(/^\S+ for 1s$/)
+  })
+
+  // The Stop comes first, but the stopped turn can end after the next turn starts.
+  test('sent again after Esc starts new work when the stopped turn ends after the new turn starts', async ($, on) => {
+    await steerTurnS($, on, true)
+    await $.turn.start({ text: 'also check the tests', turnId: 't' })
+    await endTurnS($, 'aborted')
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'b', command: 'b' })
+    await finishTurnT($)
+    const newLead = await (await mountAnswer($, 'Tests pass (t).')).find({ key: 'tidy-turns:lead' })
+    const stoppedLead = await (await mountAnswer($, 'Looking (s).')).find({ key: 'tidy-turns:lead' })
+
+    expect(newLead?.text).toMatch(/^\S+ for 4s$/)
+    expect(stoppedLead?.text).toMatch(/^\S+ for 1s$/)
+    expect(isHidden(await (await mountUserRow($, 'also check the tests')).drawn())).toBe(false)
   })
 
   test('sent now twice carries both stopped turns on, counting the time of each once', async ($, on) => {

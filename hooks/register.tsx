@@ -130,9 +130,13 @@ const recordTurnStart: Hook<'turn.start'> = async ($, e, next) => {
     return next(e)
   }
 
+  // A Stop heard so far was on the turn before, which may not have ended yet, so
+  // withTurnStarted stores it. Read and cleared before any await, so a Stop on
+  // this new turn is never cleared.
+  const wasStopHeard = isStopHeard
   isStopHeard = false
   await update($, runningTurnId, () => e.turnId)
-  await update($, turns, all => withTurnStarted(all, e.turnId, e.text))
+  await update($, turns, all => withTurnStarted(all, e.turnId, e.text, { isStopHeard: wasStopHeard }))
   debug($, `turn.start ${e.turnId}`)
 
   return next(e)
