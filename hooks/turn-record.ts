@@ -64,9 +64,9 @@ export type TurnEnding = {
 // after the turn that carries it on started and took its record: its time then
 // goes to that turn.
 export const withTurnEnded = (all: Turns, ending: TurnEnding): Turns => {
-  const carrierEntry = Object.entries(all).find(([, turn]) => (turn.carriedTurnIds ?? []).includes(ending.turnId))
+  const carrierEntry = carrierOf(all, ending.turnId)
 
-  if (all[ending.turnId] === undefined && carrierEntry !== undefined) {
+  if (carrierEntry !== undefined) {
     const [carrierId, carrier] = carrierEntry
 
     return { ...all, [carrierId]: withLateTime(carrier, ending.durationMs) }
@@ -93,6 +93,28 @@ const withLateTime = (carrier: Turn, lateMs: number): Turn => ({
   earlierDurationMs: (carrier.earlierDurationMs ?? 0) + lateMs,
   ...(carrier.durationMs === undefined ? {} : { durationMs: carrier.durationMs + lateMs }),
 })
+
+// The turns once `change` applies to one turn. A hook reads a turn id before its
+// update, and a send now turn.start can land between the two and carry that turn
+// on in a later one (withTurnStarted). The change then goes to the carrying turn,
+// so it is neither lost nor stored on a record nothing shows. A turn not yet
+// stored starts empty.
+export const withTurnChanged = (all: Turns, turnId: string, change: (turn: Turn) => Turn): Turns => {
+  const carrierEntry = carrierOf(all, turnId)
+
+  if (carrierEntry !== undefined) {
+    const [carrierId, carrier] = carrierEntry
+
+    return { ...all, [carrierId]: change(carrier) }
+  }
+
+  return { ...all, [turnId]: change(all[turnId] ?? EMPTY_TURN) }
+}
+
+// The id and record of the turn that carries on `turnId`, once send now has moved
+// its record there; none while `turnId` has its own record.
+const carrierOf = (all: Turns, turnId: string) =>
+  all[turnId] === undefined ? Object.entries(all).find(([, turn]) => (turn.carriedTurnIds ?? []).includes(turnId)) : undefined
 
 export const addOnce = (list: string[], item: string) => (list.includes(item) ? list : [...list, item])
 

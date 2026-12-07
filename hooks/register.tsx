@@ -4,7 +4,7 @@ import type { EngineInterface, Hook, MatchedHook, Register, RenderViewport, Reso
 import type { Turn } from '../types'
 import { describeEndTime, describeLead, readSettings, type Settings, summaryGroups } from './summary'
 import { answeredTurnId, agentOwnerId, closedTurns, isFoldedSteeringRow, isFoldedSubagentRow, isFoldedText, isFoldedTool, PERSON_ORIGINS } from './turn-queries'
-import { addOnce, addReplyBlocks, EMPTY_TURN, endedCallChange, replyBlocks, withTurnEnded, withTurnStarted } from './turn-record'
+import { addOnce, addReplyBlocks, endedCallChange, replyBlocks, withTurnChanged, withTurnEnded, withTurnStarted } from './turn-record'
 import { DEFAULT_COLUMNS, drawAnswerLine, hasTurnWork } from './turn-view'
 
 const turns = atom({ plugin: 'tidy-turns', key: 'turns' } as const, {})
@@ -21,9 +21,7 @@ const pickVerb = () => VERBS[randomIndex(VERBS.length)] ?? 'Worked'
 
 const debug = ($: EngineInterface, text: string) => $.ui.log(`tidy-turns: ${text}`, { to: 'debug' })
 
-// A turn not yet stored starts empty.
-const changeTurn = ($: EngineInterface, turnId: string, change: (turn: Turn) => Turn) =>
-  update($, turns, all => ({ ...all, [turnId]: change(all[turnId] ?? EMPTY_TURN) }))
+const changeTurn = ($: EngineInterface, turnId: string, change: (turn: Turn) => Turn) => update($, turns, all => withTurnChanged(all, turnId, change))
 
 const addToRunningTurn = async ($: EngineInterface, change: (turn: Turn) => Turn) => {
   const turnId = await read($, runningTurnId)
